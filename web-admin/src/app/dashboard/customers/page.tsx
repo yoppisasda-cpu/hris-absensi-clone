@@ -123,6 +123,7 @@ export default function CustomersPage() {
         let result = customers.filter(c => {
             const matchesSearch = 
                 c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                (c.picName && c.picName.toLowerCase().includes(searchQuery.toLowerCase())) ||
                 (c.phone && c.phone.toLowerCase().includes(searchQuery.toLowerCase())) ||
                 (c.email && c.email.toLowerCase().includes(searchQuery.toLowerCase()));
 
@@ -526,6 +527,12 @@ export default function CustomersPage() {
                                                 {/* Kontak */}
                                                 <td className="px-6 py-4">
                                                     <div className="space-y-1">
+                                                        {customer.picName && (
+                                                            <div className="flex items-center gap-1.5 text-xs font-black text-amber-300">
+                                                                <UserCheck className="h-3 w-3 text-amber-400 shrink-0" />
+                                                                <span className="truncate max-w-[180px]">PIC: {customer.picName}</span>
+                                                            </div>
+                                                        )}
                                                         <div className="flex items-center gap-1.5 text-xs font-bold text-slate-300">
                                                             <Phone className="h-3 w-3 text-indigo-400" />
                                                             <span>{customer.phone || "-"}</span>

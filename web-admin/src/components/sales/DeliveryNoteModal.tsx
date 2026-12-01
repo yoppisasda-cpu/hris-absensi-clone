@@ -224,7 +224,15 @@ export default function DeliveryNoteModal({ isOpen, onClose, orderId }: { isOpen
                                             {sale.customer?.address || 'Alamat Outlet / Pelanggan tidak terdaftar'}
                                         </div>
                                         <div className="text-[10px] print:text-[9px] font-bold text-slate-700 mt-1 flex items-center gap-1.5 print:text-black">
-                                            <Phone className="h-3 w-3 shrink-0" /> {sale.customer?.phone || sale.customerPhone || '-'}
+                                            <Phone className="h-3 w-3 shrink-0" />
+                                            <span>
+                                                {(() => {
+                                                    const pic = (sale.customer?.picName || '').trim();
+                                                    const phone = (sale.customer?.phone || sale.customerPhone || '').trim();
+                                                    if (pic && phone) return `PIC: ${pic} / ${phone}`;
+                                                    return pic ? `PIC: ${pic}` : (phone || '-');
+                                                })()}
+                                            </span>
                                         </div>
                                     </div>
                                 </div>

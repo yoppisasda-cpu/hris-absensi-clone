@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from "react";
-import { X, Save, UserPlus, Phone, Mail, MapPin } from "lucide-react";
+import { X, Save, UserPlus, UserCheck, Phone, Mail, MapPin } from "lucide-react";
 import api from "@/lib/api";
 
 interface AddCustomerModalProps {
@@ -15,6 +15,7 @@ export default function AddCustomerModal({ isOpen, onClose, onSuccess, editData 
     const [loading, setLoading] = useState(false);
     const [formData, setFormData] = useState({
         name: '',
+        picName: '',
         phone: '',
         email: '',
         address: ''
@@ -24,6 +25,7 @@ export default function AddCustomerModal({ isOpen, onClose, onSuccess, editData 
         if (editData) {
             setFormData({
                 name: editData.name || '',
+                picName: editData.picName || '',
                 phone: editData.phone || '',
                 email: editData.email || '',
                 address: editData.address || ''
@@ -31,6 +33,7 @@ export default function AddCustomerModal({ isOpen, onClose, onSuccess, editData 
         } else {
             setFormData({
                 name: '',
+                picName: '',
                 phone: '',
                 email: '',
                 address: ''
@@ -79,10 +82,10 @@ export default function AddCustomerModal({ isOpen, onClose, onSuccess, editData 
                     </button>
                 </div>
 
-                <form onSubmit={handleSubmit} className="p-10 space-y-6">
+                <form onSubmit={handleSubmit} className="p-10 space-y-5">
                     <div className="space-y-2">
                         <label className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] italic ml-1 flex items-center gap-2">
-                             Full Legal Descriptor
+                             Nama Pelanggan / Outlet
                         </label>
                         <div className="relative group">
                             <input
@@ -90,22 +93,38 @@ export default function AddCustomerModal({ isOpen, onClose, onSuccess, editData 
                                 required
                                 value={formData.name}
                                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                                className="w-full rounded-2xl bg-slate-950 border border-slate-800 pl-14 pr-6 py-4 text-xs font-black text-white focus:border-indigo-500/50 outline-none transition-all italic tracking-widest uppercase placeholder:text-slate-800 shadow-inner"
-                                placeholder="E.G. ALEXANDER STERLING"
+                                className="w-full rounded-2xl bg-slate-950 border border-slate-800 pl-14 pr-6 py-4 text-xs font-black text-white focus:border-indigo-500/50 outline-none transition-all italic tracking-widest uppercase placeholder:text-slate-700 shadow-inner"
+                                placeholder="CONTOH: SEVENBILLION EMC"
                             />
                             <UserPlus className="absolute left-6 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-700 group-focus-within:text-indigo-400 transition-colors" />
                         </div>
                     </div>
 
+                    <div className="space-y-2">
+                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] italic ml-1 flex items-center gap-2">
+                             Nama PIC / Penanggung Jawab
+                        </label>
+                        <div className="relative group">
+                            <input
+                                type="text"
+                                value={formData.picName}
+                                onChange={(e) => setFormData({ ...formData, picName: e.target.value })}
+                                className="w-full rounded-2xl bg-slate-950 border border-slate-800 pl-14 pr-6 py-4 text-xs font-black text-white focus:border-indigo-500/50 outline-none transition-all italic tracking-widest uppercase placeholder:text-slate-700 shadow-inner"
+                                placeholder="CONTOH: BPK. ANDI / IBU SARI (OPSIONAL)"
+                            />
+                            <UserCheck className="absolute left-6 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-700 group-focus-within:text-indigo-400 transition-colors" />
+                        </div>
+                    </div>
+
                     <div className="grid grid-cols-2 gap-5">
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] italic ml-1">Comm Link</label>
+                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] italic ml-1">No. Telepon / WA</label>
                             <div className="relative group">
                                 <input
                                     type="tel"
                                     value={formData.phone}
                                     onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                                    className="w-full rounded-2xl bg-slate-950 border border-slate-800 pl-14 pr-6 py-4 text-xs font-black text-white focus:border-indigo-500/50 outline-none transition-all italic tracking-widest uppercase placeholder:text-slate-800 shadow-inner"
+                                    className="w-full rounded-2xl bg-slate-950 border border-slate-800 pl-14 pr-6 py-4 text-xs font-black text-white focus:border-indigo-500/50 outline-none transition-all italic tracking-widest uppercase placeholder:text-slate-700 shadow-inner"
                                     placeholder="08XXX..."
                                 />
                                 <Phone className="absolute left-6 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-700 group-focus-within:text-indigo-400 transition-colors" />
@@ -113,14 +132,14 @@ export default function AddCustomerModal({ isOpen, onClose, onSuccess, editData 
                         </div>
 
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] italic ml-1">Data Anchor (Email)</label>
+                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] italic ml-1">Email</label>
                             <div className="relative group">
                                 <input
                                     type="email"
                                     value={formData.email}
                                     onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                                    className="w-full rounded-2xl bg-slate-950 border border-slate-800 pl-14 pr-6 py-4 text-xs font-black text-white focus:border-indigo-500/50 outline-none transition-all italic tracking-widest uppercase placeholder:text-slate-800 shadow-inner"
-                                    placeholder="USER@Nexus.CO"
+                                    className="w-full rounded-2xl bg-slate-950 border border-slate-800 pl-14 pr-6 py-4 text-xs font-black text-white focus:border-indigo-500/50 outline-none transition-all italic tracking-widest uppercase placeholder:text-slate-700 shadow-inner"
+                                    placeholder="EMAIL@CONTOH.COM"
                                 />
                                 <Mail className="absolute left-6 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-700 group-focus-within:text-indigo-400 transition-colors" />
                             </div>
@@ -128,13 +147,13 @@ export default function AddCustomerModal({ isOpen, onClose, onSuccess, editData 
                     </div>
 
                     <div className="space-y-2">
-                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] italic ml-1">Geospatial Coordinates</label>
+                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] italic ml-1">Alamat Lengkap (Bill To)</label>
                         <div className="relative group">
                             <textarea
                                 value={formData.address}
                                 onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-                                className="w-full rounded-[2rem] bg-slate-950 border border-slate-800 pl-14 pr-6 py-5 text-[11px] font-black text-white focus:border-indigo-500/50 outline-none transition-all min-h-[100px] resize-none italic placeholder:text-slate-800 shadow-inner"
-                                placeholder="DETAILED LOCATION DATA..."
+                                className="w-full rounded-[2rem] bg-slate-950 border border-slate-800 pl-14 pr-6 py-5 text-[11px] font-black text-white focus:border-indigo-500/50 outline-none transition-all min-h-[100px] resize-none italic placeholder:text-slate-700 shadow-inner"
+                                placeholder="ALAMAT LENGKAP OUTLET / PELANGGAN..."
                             />
                             <MapPin className="absolute left-6 top-6 h-4 w-4 text-slate-700 group-focus-within:text-indigo-400 transition-colors" />
                         </div>

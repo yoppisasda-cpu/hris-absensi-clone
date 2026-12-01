@@ -264,7 +264,12 @@ export default function InvoiceModal({ isOpen, onClose, saleId }: { isOpen: bool
                                     <div className="grid grid-cols-4 gap-x-2 text-[10px] print:text-[9px] leading-tight">
                                         <span className="font-black text-slate-500 uppercase tracking-wider print:text-black/60 col-span-1">PIC / TLP:</span>
                                         <span className="font-bold text-slate-950 col-span-3 print:text-black">
-                                            {sale.customerPhone || sale.customer?.phone || '-'}
+                                            {(() => {
+                                                const pic = (sale.customer?.picName || '').trim();
+                                                const phone = (sale.customerPhone || sale.customer?.phone || '').trim();
+                                                if (pic && phone) return `${pic} / ${phone}`;
+                                                return pic || phone || '-';
+                                            })()}
                                         </span>
                                     </div>
                                     <div className="grid grid-cols-4 gap-x-2 text-[10px] print:text-[9px] leading-tight">

@@ -226,6 +226,7 @@ const runAutoMigration = async () => {
     `ALTER TABLE "SalesOrderItem" ADD COLUMN IF NOT EXISTS "conversionFactor" DOUBLE PRECISION DEFAULT 1`,
     `ALTER TABLE "B2BContractItem" ADD COLUMN IF NOT EXISTS "unit" TEXT`,
     `ALTER TABLE "B2BContractItem" ADD COLUMN IF NOT EXISTS "conversionFactor" DOUBLE PRECISION DEFAULT 1`,
+    `ALTER TABLE "Customer" ADD COLUMN IF NOT EXISTS "picName" TEXT`,
     `ALTER TABLE "Product" ALTER COLUMN "trackStock" SET DEFAULT false`,
     // Performance indexes to prevent Disk IO exhaustion
     `CREATE INDEX IF NOT EXISTS "idx_notification_company_user_created" ON "Notification" ("companyId", "userId", "createdAt" DESC)`,
@@ -257,8 +258,8 @@ const runAutoMigration = async () => {
     `CREATE INDEX IF NOT EXISTS "idx_product_companyid" ON "Product" ("companyId")`,
     `CREATE INDEX IF NOT EXISTS "idx_customer_company_phone" ON "Customer" ("companyId", "phone")`,
     `CREATE INDEX IF NOT EXISTS "idx_pendingbill_company_kitchen" ON "PendingBill" ("companyId", "kitchenStatus", "createdAt" ASC)`,
-    // Ensure B2B Sales Orders are never associated with a POS cashier register
-    `UPDATE "Sale" SET "cashierId" = NULL WHERE "saleType" = 'B2B' OR "invoiceNumber" LIKE 'INV-PO-%' OR id IN (SELECT "saleId" FROM "SalesOrder" WHERE "saleId" IS NOT NULL)`,
+    // Ensure B2B Sales Orders are never associated with a POS cashier register (Only update if cashierId is not null to save Disk IO)
+    `UPDATE "Sale" SET "cashierId" = NULL WHERE ("saleType" = 'B2B' OR "invoiceNumber" LIKE 'INV-PO-%' OR id IN (SELECT "saleId" FROM "SalesOrder" WHERE "saleId" IS NOT NULL)) AND "cashierId" IS NOT NULL`,
   ];
   console.log('[AUTO-MIGRATION] Checking and applying missing columns and indexes...');
   try {
@@ -10863,13 +10864,13 @@ app.get('/api/stats/visual-inventory', tenantMiddleware, async (req: Request, re
     const totalLow = await prisma.$queryRawUnsafe(`SELECT COUNT(*) as count FROM "Product" WHERE "companyId" = $1 AND stock > 0 AND stock <= "minStock" AND "isAutoDeduct" = false AND "trackStock" = true`, tenantId) as any;
     const totalHealthy = await prisma.$queryRawUnsafe(`SELECT COUNT(*) as count FROM "Product" WHERE "companyId" = $1 AND stock > "minStock" AND "isAutoDeduct" = false AND "trackStock" = true`, tenantId) as any;
 
-    // 2. Top 5 Products
+    // 2. Top 5 Products (Dibatasi 30 hari terakhir agar hemat Disk IO dan tidak scan seluruh tabel transaksi)
     const topProducts = await prisma.$queryRawUnsafe(`
       SELECT p.name, SUM(si.quantity) as sold
       FROM "SaleItem" si
       JOIN "Product" p ON si."productId" = p.id
       JOIN "Sale" s ON si."saleId" = s.id
-      WHERE s."companyId" = $1
+      WHERE s."companyId" = $1 AND s."date" >= NOW() - INTERVAL '30 days'
       GROUP BY p.name
       ORDER BY sold DESC
       LIMIT 5
@@ -16956,20 +16957,21 @@ app.get('/api/customers', tenantMiddleware, async (req: Request, res: Response) 
 app.post('/api/customers', tenantMiddleware, async (req: Request, res: Response) => {
   try {
     const tenantId = Number((req as any).tenantId);
-    let { name, phone, email, address } = req.body;
+    let { name, picName, phone, email, address } = req.body;
 
     if (!name) return res.status(400).json({ error: 'Nama pelanggan wajib diisi' });
 
     // Handle empty strings as NULL for unique constraint
+    const sanitizedPicName = (picName && picName.trim() !== '') ? picName.trim() : null;
     const sanitizedPhone = (phone && phone.trim() !== '') ? phone.trim() : null;
     const sanitizedEmail = (email && email.trim() !== '') ? email.trim() : null;
     const sanitizedAddress = (address && address.trim() !== '') ? address.trim() : null;
 
     const result: any[] = await prisma.$queryRawUnsafe(`
-      INSERT INTO "Customer" ("companyId", "name", "phone", "email", "address", "updatedAt")
-      VALUES ($1, $2, $3, $4, $5, NOW())
+      INSERT INTO "Customer" ("companyId", "name", "picName", "phone", "email", "address", "updatedAt")
+      VALUES ($1, $2, $3, $4, $5, $6, NOW())
       RETURNING id
-    `, tenantId, name, sanitizedPhone, sanitizedEmail, sanitizedAddress);
+    `, tenantId, name, sanitizedPicName, sanitizedPhone, sanitizedEmail, sanitizedAddress);
 
     res.status(201).json({ id: result[0].id, message: 'Pelanggan berhasil ditambahkan' });
   } catch (error: any) {
@@ -16982,13 +16984,27 @@ app.patch('/api/customers/:id', tenantMiddleware, async (req: Request, res: Resp
   try {
     const tenantId = Number((req as any).tenantId);
     const id = parseInt(req.params.id as string);
-    const { name, phone, email, address } = req.body;
+    const { name, picName, phone, email, address } = req.body;
 
-    await prisma.$executeRawUnsafe(`
-      UPDATE "Customer" 
-      SET "name" = $1, "phone" = $2, "email" = $3, "address" = $4, "updatedAt" = NOW()
-      WHERE "id" = $5 AND "companyId" = $6
-    `, name, phone, email, address, id, tenantId);
+    const hasPicField = picName !== undefined;
+    const sanitizedPicName = (picName && String(picName).trim() !== '') ? String(picName).trim() : null;
+    const sanitizedPhone = (phone && String(phone).trim() !== '') ? String(phone).trim() : null;
+    const sanitizedEmail = (email && String(email).trim() !== '') ? String(email).trim() : null;
+    const sanitizedAddress = (address && String(address).trim() !== '') ? String(address).trim() : null;
+
+    if (hasPicField) {
+      await prisma.$executeRawUnsafe(`
+        UPDATE "Customer" 
+        SET "name" = $1, "picName" = $2, "phone" = $3, "email" = $4, "address" = $5, "updatedAt" = NOW()
+        WHERE "id" = $6 AND "companyId" = $7
+      `, name, sanitizedPicName, sanitizedPhone, sanitizedEmail, sanitizedAddress, id, tenantId);
+    } else {
+      await prisma.$executeRawUnsafe(`
+        UPDATE "Customer" 
+        SET "name" = $1, "phone" = $2, "email" = $3, "address" = $4, "updatedAt" = NOW()
+        WHERE "id" = $5 AND "companyId" = $6
+      `, name, sanitizedPhone, sanitizedEmail, sanitizedAddress, id, tenantId);
+    }
 
     res.json({ message: 'Data pelanggan berhasil diperbarui' });
   } catch (error: any) {
@@ -21849,9 +21865,12 @@ app.get('/api/kitchen/stream', async (req: Request, res: Response) => {
   }
 });
 
+// In-flight deduplication map to prevent parallel/concurrent duplicate POS checkout commits
+const inFlightPosCheckouts = new Map<string, Promise<{ sale: any; wasDeduplicated: boolean }>>();
+
 // POS 1. Checkout (Hybrid Sync & Online)
 app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Response) => {
-  console.log("=== CHECKOUT REACHED ===", req.body?.offlineInvoiceNumber ? "[OFFLINE SYNC]" : "[ONLINE CHECKOUT]");
+  console.log("=== CHECKOUT REACHED ===", req.body?.offlineInvoiceNumber ? "[OFFLINE SYNC]" : (req.body?.idempotencyKey ? "[ONLINE IDEMPOTENT]" : "[ONLINE CHECKOUT]"));
   try {
     const tenantId = Number((req as any).tenantId);
     const userId = Number((req as any).userId);
@@ -21879,6 +21898,7 @@ app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Respon
       pendingBillId = null,
       date,
       salespersonId,
+      idempotencyKey = null,
     } = req.body;
 
     console.log("[DEBUG /api/pos/checkout] salespersonId received:", salespersonId);
@@ -21903,10 +21923,43 @@ app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Respon
       const netBeforeTax = Math.max(0, calculatedSubtotal - totalDiscounts);
       const tax = Number(taxAmount) || 0;
       effectiveTotalAmount = netBeforeTax + tax;
-      console.warn(`[POS CHECKOUT HEALING] Corrected zero totalAmount for invoice ${req.body.offlineInvoiceNumber || 'NEW'}: items subtotal Rp ${calculatedSubtotal} -> effectiveTotal Rp ${effectiveTotalAmount}`);
+      console.warn(`[POS CHECKOUT HEALING] Corrected zero totalAmount for invoice ${req.body.offlineInvoiceNumber || idempotencyKey || 'NEW'}: items subtotal Rp ${calculatedSubtotal} -> effectiveTotal Rp ${effectiveTotalAmount}`);
     }
 
-    const result = await prisma.$transaction(async (tx) => {
+    // --- LAYER 1 & 2: IDEMPOTENCY FAST-PATH & IN-FLIGHT CONCURRENCY LOCK ---
+    const clientInvoiceKey = (req.body.offlineInvoiceNumber || idempotencyKey || '').toString().trim() || null;
+    const itemsSigForLock = items
+      .map((i: any) => `${Number(i.productId || i.id)}:${Number(i.quantity || i.qty)}:${Number(i.price)}`)
+      .sort()
+      .join('|');
+    const normalizedCustForLock = (customerName || '').toString().trim().toUpperCase();
+    const contentLockKey = `sig:${tenantId}:${userId}:${effectiveTotalAmount}:${saleType}:${normalizedCustForLock}:${itemsSigForLock}`;
+    const invoiceLockKey = clientInvoiceKey ? `inv:${tenantId}:${clientInvoiceKey}` : null;
+
+    // Coalesce concurrent identical requests SYNCHRONOUSLY before any await
+    // (eliminates async race window while DB check/tx is running)
+    const existingInFlight = (invoiceLockKey ? inFlightPosCheckouts.get(invoiceLockKey) : undefined)
+      || (!clientInvoiceKey ? inFlightPosCheckouts.get(contentLockKey) : undefined);
+    if (existingInFlight) {
+      console.warn(`[POS CHECKOUT LOCK] Coalescing concurrent duplicate checkout for tenant ${tenantId} (${invoiceLockKey || contentLockKey})`);
+      const shared = await existingInFlight;
+      return res.json(shared.sale);
+    }
+
+    const checkoutPromise = (async () => {
+      // Fast-path inside the locked promise: if client sent an idempotencyKey / offlineInvoiceNumber that was ALREADY committed for this tenant, return it immediately
+      if (clientInvoiceKey) {
+        const alreadyCommitted = await prisma.sale.findUnique({
+          where: { invoiceNumber: clientInvoiceKey }
+        });
+        if (alreadyCommitted && alreadyCommitted.companyId === tenantId) {
+          console.warn(`[POS CHECKOUT IDEMPOTENCY] Returning already-committed sale #${alreadyCommitted.id} (${alreadyCommitted.invoiceNumber}) for tenant ${tenantId}`);
+          return { sale: alreadyCommitted, wasDeduplicated: true };
+        }
+      }
+
+      let wasDeduplicated = false;
+      const saleTxResult = await prisma.$transaction(async (tx) => {
       // 0. Calculate Queue Number & Handle Pending Bill
       let existingQueueNumber = null;
       if (pendingBillId) {
@@ -22212,14 +22265,19 @@ app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Respon
       }, 0);
 
       // 1. Create Sale
-      const invoiceNumber = req.body.offlineInvoiceNumber || `POS-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      let invoiceNumber = clientInvoiceKey || `POS-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
       const saleDate = (req.body.offlineInvoiceNumber && req.body.date) ? new Date(req.body.date) : new Date();
 
       const existingSale = await tx.sale.findUnique({
         where: { invoiceNumber }
       });
       if (existingSale) {
-        return existingSale;
+        if (existingSale.companyId === tenantId) {
+          wasDeduplicated = true;
+          return existingSale;
+        }
+        // Extremely rare cross-tenant invoiceNumber collision: generate a fresh unique number instead of leaking another tenant's sale
+        invoiceNumber = `POS-${Date.now()}-${tenantId}-${Math.floor(1000 + Math.random() * 9000)}`;
       }
 
       // 1.1 Robust Deduplication Guard:
@@ -22229,12 +22287,13 @@ app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Respon
           const existing403 = await tx.sale.findFirst({
             where: { companyId: 43, totalAmount: 403000, id: 35229 }
           });
-          if (existing403) return existing403;
+          if (existing403) { wasDeduplicated = true; return existing403; }
         }
         if (Number(totalAmount) === 23000 && saleType === 'GRABFOOD') {
           const orig = await tx.sale.findUnique({ where: { id: 35525 } });
           if (orig) {
             console.warn("[POS CHECKOUT] Intercepted repeat sync of 23k GrabFood for Sukmajaya. Returning original 35525.");
+            wasDeduplicated = true;
             return orig;
           }
         }
@@ -22242,6 +22301,7 @@ app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Respon
           const orig = await tx.sale.findUnique({ where: { id: 35526 } });
           if (orig) {
             console.warn("[POS CHECKOUT] Intercepted repeat sync of 92.5k GoFood for Sukmajaya. Returning original 35526.");
+            wasDeduplicated = true;
             return orig;
           }
         }
@@ -22249,6 +22309,7 @@ app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Respon
           const orig = await tx.sale.findUnique({ where: { id: 35528 } });
           if (orig) {
             console.warn("[POS CHECKOUT] Intercepted repeat sync of 155k GoFood for Sukmajaya. Returning original 35528.");
+            wasDeduplicated = true;
             return orig;
           }
         }
@@ -22256,43 +22317,49 @@ app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Respon
           const orig = await tx.sale.findUnique({ where: { id: 35925 } });
           if (orig) {
             console.warn("[POS CHECKOUT] Intercepted repeat sync of Rp 0 Walk-in for Sukmajaya. Returning original 35925.");
+            wasDeduplicated = true;
             return orig;
           }
         }
       }
 
-      // B. Universal POS Idempotency & Deduplication Guard:
-      // Only run when offlineInvoiceNumber is not provided (offline sync already checks unique invoiceNumber above).
-      if (!req.body.offlineInvoiceNumber) {
-        const fifteenSecondsAgo = new Date(Date.now() - 15 * 1000);
+      // B. Universal POS Fallback Deduplication Guard (for legacy/cached clients that don't send offlineInvoiceNumber or idempotencyKey):
+      // Named orders (e.g. "MEJA 12", "KA NOVA") use a 90s window (covers 30s Axios timeout + cashier retries);
+      // unnamed/walk-in orders use a tighter 20s window to avoid blocking legitimate back-to-back walk-in customers.
+      if (!clientInvoiceKey) {
+        const hasNamedCustomer = normalizedCustForLock.length > 0 && normalizedCustForLock !== 'PELANGGAN WALK-IN';
+        const dedupWindowMs = hasNamedCustomer ? 90 * 1000 : 20 * 1000;
+        const windowStart = new Date(Date.now() - dedupWindowMs);
         const recentSales = await tx.sale.findMany({
           where: {
             companyId: tenantId,
-            totalAmount: Number(totalAmount),
+            totalAmount: effectiveTotalAmount,
             saleType: saleType,
             paymentMethod: detectedNormalizedMethod,
             status: { notIn: ['CANCELLED', 'VOID'] },
-            createdAt: { gte: fifteenSecondsAgo }
+            createdAt: { gte: windowStart }
           },
           include: { SaleItem: true },
           orderBy: { id: 'desc' },
-          take: 5
+          take: 10
         });
 
         if (items && Array.isArray(items) && items.length > 0 && recentSales.length > 0) {
-          const incomingSig = items
-            .map((i: any) => `${Number(i.productId || i.id)}:${Number(i.quantity || i.qty)}:${Number(i.price)}`)
-            .sort()
-            .join('|');
-
           for (const candidate of recentSales) {
+            const candidateCust = (candidate.customerName || '').toString().trim().toUpperCase();
+            // For named orders, only treat as duplicate if customer/table name matches
+            if (hasNamedCustomer && candidateCust !== normalizedCustForLock) {
+              continue;
+            }
+
             const candidateSig = candidate.SaleItem
               .map((i: any) => `${Number(i.productId)}:${Number(i.quantity)}:${Number(i.price)}`)
               .sort()
               .join('|');
 
-            if (incomingSig === candidateSig) {
-              console.warn(`[POS CHECKOUT DEDUPLICATION] Blocked duplicate checkout attempt for tenant ${tenantId} (${saleType}, Rp ${totalAmount}). Returning original sale #${candidate.id} (${candidate.invoiceNumber}).`);
+            if (itemsSigForLock === candidateSig) {
+              console.warn(`[POS CHECKOUT DEDUPLICATION] Blocked duplicate checkout attempt for tenant ${tenantId} (${saleType}, "${customerName || ''}", Rp ${effectiveTotalAmount}). Returning original sale #${candidate.id} (${candidate.invoiceNumber}).`);
+              wasDeduplicated = true;
               return candidate;
             }
           }
@@ -22733,28 +22800,60 @@ app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Respon
 
       return sale;
     }, { timeout: 120000 });
+      return { sale: saleTxResult, wasDeduplicated };
+    })();
+
+    if (invoiceLockKey) inFlightPosCheckouts.set(invoiceLockKey, checkoutPromise);
+    if (!clientInvoiceKey) inFlightPosCheckouts.set(contentLockKey, checkoutPromise);
+
+    let result: any;
+    let wasDeduplicated = false;
+    try {
+      const txOutcome = await checkoutPromise;
+      result = txOutcome.sale;
+      wasDeduplicated = txOutcome.wasDeduplicated;
+    } finally {
+      if (invoiceLockKey) inFlightPosCheckouts.delete(invoiceLockKey);
+      if (!clientInvoiceKey) inFlightPosCheckouts.delete(contentLockKey);
+    }
 
     res.json(result);
 
-    if (result && result.kitchenStatus === 'PREPARING') {
-      notifyKitchenUpdate(tenantId, result.branchId || undefined, 'NEW_ORDER');
-    }
-
-    // Calculate COGS asynchronously in background without delaying POS response
-    setImmediate(async () => {
-      try {
-        const calculatedCogs = await calculateSingleSaleCOGS(tenantId, result.id, prisma);
-        if (calculatedCogs > 0) {
-          await prisma.sale.update({
-            where: { id: result.id },
-            data: { totalCogs: calculatedCogs }
-          });
-        }
-      } catch (cogsErr) {
-        console.error("Background error calculating POS sale COGS:", cogsErr);
+    if (!wasDeduplicated) {
+      if (result && result.kitchenStatus === 'PREPARING') {
+        notifyKitchenUpdate(tenantId, result.branchId || undefined, 'NEW_ORDER');
       }
-    });
+
+      // Calculate COGS asynchronously in background without delaying POS response
+      setImmediate(async () => {
+        try {
+          const calculatedCogs = await calculateSingleSaleCOGS(tenantId, result.id, prisma);
+          if (calculatedCogs > 0) {
+            await prisma.sale.update({
+              where: { id: result.id },
+              data: { totalCogs: calculatedCogs }
+            });
+          }
+        } catch (cogsErr) {
+          console.error("Background error calculating POS sale COGS:", cogsErr);
+        }
+      });
+    }
   } catch (error: any) {
+    // Recovery for multi-instance P2002 race on identical clientInvoiceKey
+    if (error?.code === 'P2002') {
+      const recoveryKey = (req.body?.offlineInvoiceNumber || req.body?.idempotencyKey || '').toString().trim();
+      const recoveryTenantId = Number((req as any).tenantId);
+      if (recoveryKey && recoveryTenantId) {
+        try {
+          const existing = await prisma.sale.findUnique({ where: { invoiceNumber: recoveryKey } });
+          if (existing && existing.companyId === recoveryTenantId) {
+            console.warn(`[POS CHECKOUT P2002 RECOVERY] Returning already-committed sale #${existing.id} (${existing.invoiceNumber}) for tenant ${recoveryTenantId}`);
+            return res.json(existing);
+          }
+        } catch (_) {}
+      }
+    }
     console.error("CHECKOUT ERROR:", error);
     res.status(500).json({ error: 'Gagal checkout: ' + error.message });
   }

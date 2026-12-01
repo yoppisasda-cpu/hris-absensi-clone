@@ -817,6 +817,7 @@ model Customer {
   id              Int               @id @default(autoincrement())
   companyId       Int
   name            String
+  picName         String?
   phone           String?
   email           String?
   address         String?

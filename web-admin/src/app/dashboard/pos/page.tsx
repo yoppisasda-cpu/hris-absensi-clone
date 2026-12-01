@@ -100,6 +100,13 @@ export default function POSPage() {
         posEdcAccountId?: number | null;
     }>({});
     const [checkoutLoading, setCheckoutLoading] = useState(false);
+    const checkoutInFlightRef = useRef<boolean>(false);
+    const checkoutIdempotencyKeyRef = useRef<{ signature: string; key: string } | null>(null);
+    useEffect(() => {
+        if (cart.length === 0) {
+            checkoutIdempotencyKeyRef.current = null;
+        }
+    }, [cart.length]);
     const [showReceipt, setShowReceipt] = useState(false);
     const [lastSale, setLastSale] = useState<any>(null);
     const [lastCart, setLastCart] = useState<CartItem[]>([]);
@@ -1468,6 +1475,7 @@ export default function POSPage() {
 
     const handleCheckout = async () => {
         if (cart.length === 0) return;
+        if (checkoutInFlightRef.current) return;
         if (!selectedAccount) {
             toast.error("Pilih metode pembayaran terlebih dahulu!");
             setShowCheckoutModal(true);
@@ -1478,6 +1486,25 @@ export default function POSPage() {
         const change = typeof cashReceived === 'number' && cashReceived >= finalTotalAmount ? cashReceived - finalTotalAmount : 0;
         const finalCustName = customerName.trim() || 'Pelanggan Walk-in';
 
+        // Generate a stable per-cart idempotency key so retries after network timeout/lag NEVER create duplicate sales
+        const cartSignature = JSON.stringify({
+            items: cart.map(item => ({ id: item.id, qty: item.qty, price: item.price, mod: item.modifiers || null })),
+            total: finalTotalAmount,
+            cust: finalCustName,
+            saleType,
+            acc: selectedAccount,
+            pb: activePendingBillId || null
+        });
+        if (!checkoutIdempotencyKeyRef.current || checkoutIdempotencyKeyRef.current.signature !== cartSignature) {
+            const randSuffix = Math.floor(1000 + Math.random() * 9000);
+            checkoutIdempotencyKeyRef.current = {
+                signature: cartSignature,
+                key: `POS-${Date.now()}-${randSuffix}`
+            };
+        }
+        const idempotencyKey = checkoutIdempotencyKeyRef.current.key;
+
+        checkoutInFlightRef.current = true;
         setCheckoutLoading(true);
         try {
             const payload = {
@@ -1507,11 +1534,14 @@ export default function POSPage() {
                 voucherDiscountAmount: voucherDiscountAmount > 0 ? voucherDiscountAmount : discountAmount,
                 memberDiscountAmount: discountAmount,
                 salespersonId: selectedSalesperson || null,
-                pendingBillId: activePendingBillId || null
+                pendingBillId: activePendingBillId || null,
+                idempotencyKey
             };
 
             const wasResumedFromHold = Boolean(activePendingBillId);
             const res = await api.post('/pos/checkout', payload);
+            // Checkout succeeded (or safely returned existing committed sale) — reset idempotency key for the next order
+            checkoutIdempotencyKeyRef.current = null;
             setLastSale({
                 ...res.data,
                 paidAmount: paid,
@@ -1583,8 +1613,14 @@ export default function POSPage() {
             fetchPendingBills();
             setShowReceipt(true);
         } catch (error: any) {
-            toast.error(error.response?.data?.error || "Gagal memproses transaksi");
+            const isNetworkErr = !error.response || error.code === 'ECONNABORTED';
+            toast.error(
+                isNetworkErr
+                    ? "Koneksi internet terputus/lambat. Silakan klik PROSES BAYAR lagi — sistem otomatis mencegah transaksi ganda."
+                    : (error.response?.data?.error || "Gagal memproses transaksi")
+            );
         } finally {
+            checkoutInFlightRef.current = false;
             setCheckoutLoading(false);
         }
     };
