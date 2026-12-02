@@ -18,7 +18,7 @@ const CMD = {
 };
 
 function text(str) {
-    return Buffer.from(str || '', 'latin1');
+    return Buffer.from(String(str ?? ''), 'latin1');
 }
 
 function line(str = '') {
@@ -43,6 +43,7 @@ function row(left, right, width = 32) {
 
 // Check if item is beverage
 function isBeverage(item) {
+    if (!item || typeof item !== 'object') return false;
     if (item.fnbType === 'BEVERAGE') return true;
     if (item.fnbType === 'FOOD') return false;
     const name = (item.name || '').toLowerCase();
@@ -55,6 +56,9 @@ function isBeverage(item) {
 
 // 1. RECEIPT PRINTER BUFFER (Kasir & Pelanggan)
 function buildReceiptBuffer(sale, cart, companyName = 'AIVOLA POS', store = {}) {
+    sale = (sale && typeof sale === 'object') ? sale : {};
+    cart = Array.isArray(cart) ? cart : [];
+    store = (store && typeof store === 'object') ? store : {};
     const buffers = [];
     const width = 32;
 
@@ -159,7 +163,8 @@ function buildReceiptBuffer(sale, cart, companyName = 'AIVOLA POS', store = {}) 
 
 // 2. KITCHEN ORDER TICKET BUFFER (Dapur - Khusus Food)
 function buildKitchenBuffer(sale, foodItems) {
-    if (!foodItems || foodItems.length === 0) return null;
+    sale = (sale && typeof sale === 'object') ? sale : {};
+    if (!Array.isArray(foodItems) || foodItems.length === 0) return null;
 
     const buffers = [];
     const width = 32;
@@ -233,7 +238,8 @@ function buildKitchenBuffer(sale, foodItems) {
 
 // 3. BAR ORDER TICKET BUFFER (Bar - Khusus Minuman)
 function buildBarBuffer(sale, beverageItems) {
-    if (!beverageItems || beverageItems.length === 0) return null;
+    sale = (sale && typeof sale === 'object') ? sale : {};
+    if (!Array.isArray(beverageItems) || beverageItems.length === 0) return null;
 
     const buffers = [];
     const width = 32;

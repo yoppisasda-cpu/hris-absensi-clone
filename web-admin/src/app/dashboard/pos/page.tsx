@@ -78,7 +78,18 @@ interface CartItem extends Product {
     qty: number;
     modifiers?: any;
     cartId: string;
+    notes?: string;
 }
+
+const fetchWithTimeout = async (url: string, options: RequestInit = {}, timeoutMs = 10000) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+        clearTimeout(timer);
+    }
+};
 
 import QrScanner from "@/components/pos/QrScanner";
 import ShiftClosingModal from "@/components/pos/ShiftClosingModal";
@@ -114,6 +125,24 @@ export default function POSPage() {
 
     // LAN PRINT AGENT STATES
     const [printAgentOnline, setPrintAgentOnline] = useState(false);
+    const [agentVersion, setAgentVersion] = useState<string | null>(null);
+    const agentFailStreakRef = useRef<number>(0);
+    const isPrintingRef = useRef<boolean>(false);
+    const [isPrinting, setIsPrinting] = useState<boolean>(false);
+    const [failedPrintJobs, setFailedPrintJobs] = useState<Array<{
+        id: string;
+        target: 'kasir' | 'dapur' | 'bar';
+        invoiceNumber: string;
+        customerName: string;
+        error: string;
+        sale: any;
+        cart: any[];
+        store: any;
+        companyName: string;
+        config: any;
+        createdAt: number;
+    }>>([]);
+    const [retryingFailedJobId, setRetryingFailedJobId] = useState<string | null>(null);
     const [agentConfig, setAgentConfig] = useState<any>(null);
     const [showAgentSettingsModal, setShowAgentSettingsModal] = useState(false);
     const showAgentSettingsModalRef = useRef(false);
@@ -376,13 +405,13 @@ export default function POSPage() {
 
         for (const host of uniqueHosts) {
             try {
-                const res = await fetch(`${host}/status`, {
-                    signal: AbortSignal.timeout(3000)
-                });
+                const res = await fetchWithTimeout(`${host}/status`, {}, 3000);
                 if (res.ok) {
                     const data = await res.json();
                     agentBaseUrlRef.current = host;
+                    agentFailStreakRef.current = 0;
                     setPrintAgentOnline(true);
+                    setAgentVersion(data.version || '1.0.0');
                     setAgentConfig(data.config);
 
                     // Simpan URL agent yang aktif agar komponen lain (seperti closing modal) bisa memakainya
@@ -427,7 +456,115 @@ export default function POSPage() {
                 // Gagal di host ini, lanjut coba kandidat berikutnya
             }
         }
-        setPrintAgentOnline(false);
+        // Debounce status offline: baru ubah ke OFF setelah 2x gagal berturut-turut agar blip sesaat tidak menjatuhkan cetak ke Browser Print
+        agentFailStreakRef.current += 1;
+        if (agentFailStreakRef.current >= 2) {
+            setPrintAgentOnline(false);
+        }
+    };
+
+    // Verifikasi langsung ke Print Agent sebelum memutuskan jatuh ke Browser Print
+    const ensureAgentReachable = async (): Promise<boolean> => {
+        if (printAgentOnline) return true;
+        const candidateHosts = Array.from(new Set([
+            agentBaseUrlRef.current,
+            "http://127.0.0.1:18181",
+            "http://localhost:18181"
+        ].filter(Boolean)));
+        for (const host of candidateHosts) {
+            try {
+                const res = await fetchWithTimeout(`${host}/status`, {}, 2500);
+                if (res.ok) {
+                    const data = await res.json();
+                    agentBaseUrlRef.current = host;
+                    agentFailStreakRef.current = 0;
+                    setPrintAgentOnline(true);
+                    setAgentVersion(data.version || '1.0.0');
+                    return true;
+                }
+            } catch (_) {}
+        }
+        return false;
+    };
+
+    const addFailedPrintJob = (
+        target: 'kasir' | 'dapur' | 'bar',
+        error: string,
+        sale: any,
+        cartData: any[],
+        store: any,
+        compName: string,
+        cfg: any
+    ) => {
+        const inv = sale?.invoiceNumber || '-';
+        const cust = sale?.customerName || 'Walk-in';
+        const jobId = `${inv}-${target}-${Date.now()}`;
+        setFailedPrintJobs(prev => {
+            // Hindari duplikat untuk invoice + target yang sama
+            const filtered = prev.filter(j => !(j.invoiceNumber === inv && j.target === target));
+            return [{
+                id: jobId,
+                target,
+                invoiceNumber: inv,
+                customerName: cust,
+                error,
+                sale,
+                cart: cartData,
+                store,
+                companyName: compName,
+                config: cfg,
+                createdAt: Date.now()
+            }, ...filtered].slice(0, 10);
+        });
+    };
+
+    const handleRetryFailedJob = async (job: typeof failedPrintJobs[number]) => {
+        if (retryingFailedJobId) return;
+        setRetryingFailedJobId(job.id);
+        try {
+            const reachable = await ensureAgentReachable();
+            if (!reachable) {
+                playPrinterAlertSound();
+                toast.error("Print Agent LAN sedang tidak merespons. Pastikan jendela start.bat aktif.");
+                return;
+            }
+            const latestConfig = {
+                kasir: { ip: agentKasirIp.trim(), port: 9100, enabled: agentKasirEnabled, copies: agentKasirCopies },
+                dapur: { ip: agentDapurIp.trim(), port: 9100, enabled: agentDapurEnabled, copies: agentDapurCopies },
+                bar: { ip: agentBarIp.trim(), port: 9100, enabled: agentBarEnabled, copies: agentBarCopies }
+            };
+            const res = await fetchWithTimeout(`${agentBaseUrlRef.current}/print`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    sale: job.sale,
+                    cart: job.cart,
+                    companyName: job.companyName,
+                    store: job.store,
+                    config: latestConfig,
+                    targets: [job.target]
+                })
+            }, 45000);
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data?.success) {
+                throw new Error(data?.error || `HTTP ${res.status} dari Print Agent`);
+            }
+            const targetRes = data.results?.[job.target];
+            if (targetRes?.success) {
+                toast.success(`✅ Cetak ulang ${job.target.toUpperCase()} (${job.customerName}) BERHASIL!`, { duration: 4000 });
+                setFailedPrintJobs(prev => prev.filter(j => j.id !== job.id));
+            } else {
+                playPrinterAlertSound();
+                const errMsg = targetRes?.error || targetRes?.reason || 'Printer tidak merespons';
+                toast.error(`⚠️ Masih gagal cetak ${job.target.toUpperCase()}: ${errMsg}`, { duration: 7000 });
+                setFailedPrintJobs(prev => prev.map(j => j.id === job.id ? { ...j, error: errMsg } : j));
+            }
+        } catch (e: any) {
+            playPrinterAlertSound();
+            toast.error(`Gagal menghubungi Print Agent: ${e.message}`);
+        } finally {
+            setRetryingFailedJobId(null);
+        }
     };
 
     useEffect(() => {
@@ -514,153 +651,185 @@ export default function POSPage() {
     };
 
     const handlePrintAll = async () => {
-        const finalDisplayName = receiptStoreName.trim() || companyName || "AIVOLA POS";
-        if (printAgentOnline) {
-            try {
-                toast.loading("Mengirim ke printer jaringan...", { id: "agent-print" });
-                const baseStore = {
-                    name: finalDisplayName,
-                    address: receiptStoreAddress.trim(),
-                    phone: receiptStorePhone.trim(),
-                    footer: receiptStoreFooter.trim()
-                };
-                const fullConfig = {
-                    kasir: { ip: agentKasirIp.trim(), port: 9100, enabled: agentKasirEnabled, copies: agentKasirCopies },
-                    dapur: { ip: agentDapurIp.trim(), port: 9100, enabled: agentDapurEnabled, copies: agentDapurCopies },
-                    bar: { ip: agentBarIp.trim(), port: 9100, enabled: agentBarEnabled, copies: agentBarCopies }
-                };
-
-                // Sinkronkan config ke agent terlebih dahulu (penting untuk agent versi lama yang membaca config global dari POST /config)
-                await fetch(`${agentBaseUrlRef.current}/config`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(fullConfig)
-                }).catch(() => {});
-
-                // Jika Printer Bar dinonaktifkan (outlet hanya memakai Printer Kasir + Dapur),
-                // arahkan semua item ke Dapur (fnbType: 'FOOD') agar pesanan minuman tetap tercetak di Dapur.
-                const cartForAgent = (!agentBarEnabled || !agentBarIp.trim()) && agentDapurEnabled
-                    ? lastCart.map(it => ({ ...it, fnbType: 'FOOD' }))
-                    : lastCart;
-
-                const payload = {
-                    sale: lastSale,
-                    cart: cartForAgent,
-                    companyName: finalDisplayName,
-                    store: baseStore,
-                    config: fullConfig
-                };
-                const res = await fetch(`${agentBaseUrlRef.current}/print`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(payload)
-                });
-                const data = await res.json();
-                if (data.success) {
-                    // Fallback otomatis jika LAN Print Agent di PC kasir masih versi lama (belum support copiesPrinted)
-                    const isLegacyAgent =
-                        !data.results?.kasir?.copiesPrinted &&
-                        !data.results?.dapur?.copiesPrinted &&
-                        !data.results?.bar?.copiesPrinted;
-
-                    const maxCopies = Math.max(
-                        agentKasirEnabled ? agentKasirCopies : 1,
-                        agentDapurEnabled ? agentDapurCopies : 1,
-                        agentBarEnabled ? agentBarCopies : 1
-                    );
-
-                    if (isLegacyAgent && maxCopies > 1) {
-                        try {
-                            for (let round = 2; round <= maxCopies; round++) {
-                                const needKasir = agentKasirEnabled && agentKasirCopies >= round;
-                                const needDapur = agentDapurEnabled && agentDapurCopies >= round;
-                                const needBar = agentBarEnabled && agentBarCopies >= round;
-
-                                if (!needKasir && !needDapur && !needBar) continue;
-
-                                const roundConfig = {
-                                    kasir: { ip: agentKasirIp.trim(), port: 9100, enabled: needKasir, copies: 1 },
-                                    dapur: { ip: agentDapurIp.trim(), port: 9100, enabled: needDapur, copies: 1 },
-                                    bar: { ip: agentBarIp.trim(), port: 9100, enabled: needBar, copies: 1 }
-                                };
-
-                                // Wajib update POST /config dulu karena agent versi lama mengabaikan payload.config di dalam POST /print!
-                                await fetch(`${agentBaseUrlRef.current}/config`, {
-                                    method: "POST",
-                                    headers: { "Content-Type": "application/json" },
-                                    body: JSON.stringify(roundConfig)
-                                }).catch(() => {});
-
-                                await new Promise(r => setTimeout(r, 350));
-
-                                await fetch(`${agentBaseUrlRef.current}/print`, {
-                                    method: "POST",
-                                    headers: { "Content-Type": "application/json" },
-                                    body: JSON.stringify({
-                                        sale: lastSale,
-                                        cart: cartForAgent,
-                                        companyName: finalDisplayName,
-                                        store: baseStore,
-                                        config: roundConfig
-                                    })
-                                });
-                            }
-                        } finally {
-                            // Kembalikan config asli ke agent setelah semua round selesai
-                            await fetch(`${agentBaseUrlRef.current}/config`, {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify(fullConfig)
-                            }).catch(() => {});
-                        }
-                    }
-
-                    // Tampilkan info detail hasil cetak per printer (Kasir, Dapur, Bar)
-                    const infoParts: string[] = [];
-                    let hasError = false;
-
-                    if (data.results?.kasir?.success) infoParts.push(`Kasir (${agentKasirCopies}x)`);
-                    else if (agentKasirEnabled && data.results?.kasir?.error) {
-                        hasError = true;
-                        toast.error(`⚠️ Printer Kasir (${agentKasirIp}) gagal: ${data.results.kasir.error}`, { duration: 8000 });
-                    }
-
-                    if (data.results?.dapur?.success) {
-                        infoParts.push(`Dapur (${agentDapurCopies}x)`);
-                    } else if (agentDapurEnabled && data.results?.dapur?.skipped) {
-                        infoParts.push(`Dapur dilewati (${data.results.dapur.reason || 'Bukan menu makanan'})`);
-                    } else if (agentDapurEnabled && data.results?.dapur?.error) {
-                        hasError = true;
-                        toast.error(`⚠️ Printer Dapur (${agentDapurIp}) GAGAL: ${data.results.dapur.error}`, { duration: 9000 });
-                    }
-
-                    if (data.results?.bar?.success) {
-                        infoParts.push(`Bar (${agentBarCopies}x)`);
-                    } else if (agentBarEnabled && data.results?.bar?.error) {
-                        hasError = true;
-                        toast.error(`⚠️ Printer Bar (${agentBarIp}) GAGAL: ${data.results.bar.error}`, { duration: 9000 });
-                    }
-
-                    // Bunyikan audio alarm jika ada printer dapur/bar/kasir yang gagal cetak
-                    if (hasError) {
-                        playPrinterAlertSound();
-                    }
-
-                    toast.success(
-                        infoParts.length > 0
-                            ? `Terkirim: ${infoParts.join(' • ')}`
-                            : "Pesanan sukses dikirim ke printer yang aktif!",
-                        { id: "agent-print", duration: 4000 }
-                    );
-                    return;
-                }
-            } catch (e: any) {
-                console.error("Print agent error:", e);
-                playPrinterAlertSound();
-                toast.error("Gagal koneksi ke Print Agent, membuka dialog print browser...", { id: "agent-print", duration: 6000 });
-            }
+        if (!lastSale || lastCart.length === 0) {
+            toast.error("Tidak ada data struk untuk dicetak");
+            return;
         }
-        triggerBrowserPrint(browserCombineTickets ? 'all' : 'kasir');
+        if (isPrintingRef.current) return;
+        isPrintingRef.current = true;
+        setIsPrinting(true);
+        const finalDisplayName = receiptStoreName.trim() || companyName || "AIVOLA POS";
+        const baseStore = {
+            name: finalDisplayName,
+            address: receiptStoreAddress.trim(),
+            phone: receiptStorePhone.trim(),
+            footer: receiptStoreFooter.trim()
+        };
+        const fullConfig = {
+            kasir: { ip: agentKasirIp.trim(), port: 9100, enabled: agentKasirEnabled, copies: agentKasirCopies },
+            dapur: { ip: agentDapurIp.trim(), port: 9100, enabled: agentDapurEnabled, copies: agentDapurCopies },
+            bar: { ip: agentBarIp.trim(), port: 9100, enabled: agentBarEnabled, copies: agentBarCopies }
+        };
+        // Jika Printer Bar dinonaktifkan (outlet hanya memakai Printer Kasir + Dapur),
+        // arahkan semua item ke Dapur (fnbType: 'FOOD') agar pesanan minuman tetap tercetak di Dapur.
+        const cartForAgent = (!agentBarEnabled || !agentBarIp.trim()) && agentDapurEnabled
+            ? lastCart.map(it => ({ ...it, fnbType: 'FOOD' }))
+            : lastCart;
+
+        try {
+            const agentReady = await ensureAgentReachable();
+            if (agentReady) {
+                try {
+                    toast.loading("Mengirim ke printer jaringan...", { id: "agent-print" });
+
+                    // Sinkronkan config ke agent terlebih dahulu (penting untuk agent versi lama yang membaca config global dari POST /config)
+                    await fetchWithTimeout(`${agentBaseUrlRef.current}/config`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(fullConfig)
+                    }, 3000).catch(() => {});
+
+                    const payload = {
+                        sale: lastSale,
+                        cart: cartForAgent,
+                        companyName: finalDisplayName,
+                        store: baseStore,
+                        config: fullConfig
+                    };
+                    const res = await fetchWithTimeout(`${agentBaseUrlRef.current}/print`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(payload)
+                    }, 45000);
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok || !data?.success) {
+                        throw new Error(data?.error || `Print Agent gagal (HTTP ${res.status})`);
+                    }
+                    if (data.success) {
+                        // Fallback otomatis jika LAN Print Agent di PC kasir masih versi lama (belum support agentVersion/copiesPrinted)
+                        const isLegacyAgent =
+                            !data.agentVersion &&
+                            !data.results?.kasir?.copiesPrinted &&
+                            !data.results?.dapur?.copiesPrinted &&
+                            !data.results?.bar?.copiesPrinted;
+
+                        const maxCopies = Math.max(
+                            agentKasirEnabled ? agentKasirCopies : 1,
+                            agentDapurEnabled ? agentDapurCopies : 1,
+                            agentBarEnabled ? agentBarCopies : 1
+                        );
+
+                        if (isLegacyAgent && maxCopies > 1) {
+                            try {
+                                for (let round = 2; round <= maxCopies; round++) {
+                                    const needKasir = agentKasirEnabled && agentKasirCopies >= round;
+                                    const needDapur = agentDapurEnabled && agentDapurCopies >= round;
+                                    const needBar = agentBarEnabled && agentBarCopies >= round;
+
+                                    if (!needKasir && !needDapur && !needBar) continue;
+
+                                    const roundConfig = {
+                                        kasir: { ip: agentKasirIp.trim(), port: 9100, enabled: needKasir, copies: 1 },
+                                        dapur: { ip: agentDapurIp.trim(), port: 9100, enabled: needDapur, copies: 1 },
+                                        bar: { ip: agentBarIp.trim(), port: 9100, enabled: needBar, copies: 1 }
+                                    };
+
+                                    // Wajib update POST /config dulu karena agent versi lama mengabaikan payload.config di dalam POST /print!
+                                    await fetchWithTimeout(`${agentBaseUrlRef.current}/config`, {
+                                        method: "POST",
+                                        headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify(roundConfig)
+                                    }, 3000).catch(() => {});
+
+                                    await new Promise(r => setTimeout(r, 350));
+
+                                    await fetchWithTimeout(`${agentBaseUrlRef.current}/print`, {
+                                        method: "POST",
+                                        headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify({
+                                            sale: lastSale,
+                                            cart: cartForAgent,
+                                            companyName: finalDisplayName,
+                                            store: baseStore,
+                                            config: roundConfig
+                                        })
+                                    }, 30000);
+                                }
+                            } finally {
+                                // Kembalikan config asli ke agent setelah semua round selesai
+                                await fetchWithTimeout(`${agentBaseUrlRef.current}/config`, {
+                                    method: "POST",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify(fullConfig)
+                                }, 3000).catch(() => {});
+                            }
+                        }
+
+                        // Tampilkan info detail hasil cetak per printer (Kasir, Dapur, Bar)
+                        const infoParts: string[] = [];
+                        const failedTargets: string[] = [];
+                        const succeededTargets: Array<'kasir' | 'dapur' | 'bar'> = [];
+
+                        if (data.results?.kasir?.success) {
+                            infoParts.push(`Kasir (${agentKasirCopies}x)`);
+                            succeededTargets.push('kasir');
+                        } else if (agentKasirEnabled && data.results?.kasir?.error) {
+                            failedTargets.push(`Kasir: ${data.results.kasir.error}`);
+                            addFailedPrintJob('kasir', data.results.kasir.error, lastSale, cartForAgent, baseStore, finalDisplayName, fullConfig);
+                        }
+
+                        if (data.results?.dapur?.success) {
+                            infoParts.push(`Dapur (${agentDapurCopies}x)`);
+                            succeededTargets.push('dapur');
+                        } else if (agentDapurEnabled && data.results?.dapur?.skipped) {
+                            infoParts.push(`Dapur dilewati (${data.results.dapur.reason || 'Bukan menu makanan'})`);
+                        } else if (agentDapurEnabled && data.results?.dapur?.error) {
+                            failedTargets.push(`DAPUR (${agentDapurIp}): ${data.results.dapur.error}`);
+                            addFailedPrintJob('dapur', data.results.dapur.error, lastSale, cartForAgent, baseStore, finalDisplayName, fullConfig);
+                        }
+
+                        if (data.results?.bar?.success) {
+                            infoParts.push(`Bar (${agentBarCopies}x)`);
+                            succeededTargets.push('bar');
+                        } else if (agentBarEnabled && data.results?.bar?.error) {
+                            failedTargets.push(`BAR (${agentBarIp}): ${data.results.bar.error}`);
+                            addFailedPrintJob('bar', data.results.bar.error, lastSale, cartForAgent, baseStore, finalDisplayName, fullConfig);
+                        }
+
+                        if (succeededTargets.length > 0 && lastSale?.invoiceNumber) {
+                            setFailedPrintJobs(prev => prev.filter(j => !(j.invoiceNumber === lastSale.invoiceNumber && succeededTargets.includes(j.target))));
+                        }
+
+                        if (failedTargets.length > 0) {
+                            playPrinterAlertSound();
+                            toast.error(
+                                `⚠️ GAGAL CETAK: ${failedTargets.join(' | ')} — Klik tombol "Cetak Ulang" di bar merah atas!`,
+                                { id: "agent-print", duration: 10000 }
+                            );
+                        } else {
+                            toast.success(
+                                infoParts.length > 0
+                                    ? `Terkirim: ${infoParts.join(' • ')}`
+                                    : "Pesanan sukses dikirim ke printer yang aktif!",
+                                { id: "agent-print", duration: 4000 }
+                            );
+                        }
+                        return;
+                    }
+                } catch (e: any) {
+                    console.error("Print agent error:", e);
+                    playPrinterAlertSound();
+                    if (agentDapurEnabled) {
+                        addFailedPrintJob('dapur', e.message || 'Koneksi Print Agent terputus', lastSale, cartForAgent, baseStore, finalDisplayName, fullConfig);
+                    }
+                    toast.error("Gagal koneksi ke Print Agent, membuka dialog print browser...", { id: "agent-print", duration: 6000 });
+                }
+            }
+            triggerBrowserPrint(browserCombineTickets ? 'all' : 'kasir');
+        } finally {
+            isPrintingRef.current = false;
+            setIsPrinting(false);
+        }
     };
 
     // Cetak ulang khusus satu target printer (Kasir, Dapur, atau Bar)
@@ -668,70 +837,91 @@ export default function POSPage() {
         if (target === 'all') {
             return handlePrintAll();
         }
-        const finalDisplayName = receiptStoreName.trim() || companyName || "AIVOLA POS";
-        if (printAgentOnline) {
-            try {
-                toast.loading(`Mengirim ke printer ${target.toUpperCase()}...`, { id: `agent-print-${target}` });
-                const baseStore = {
-                    name: finalDisplayName,
-                    address: receiptStoreAddress.trim(),
-                    phone: receiptStorePhone.trim(),
-                    footer: receiptStoreFooter.trim()
-                };
-                const fullConfig = {
-                    kasir: { ip: agentKasirIp.trim(), port: 9100, enabled: agentKasirEnabled, copies: agentKasirCopies },
-                    dapur: { ip: agentDapurIp.trim(), port: 9100, enabled: agentDapurEnabled, copies: agentDapurCopies },
-                    bar: { ip: agentBarIp.trim(), port: 9100, enabled: agentBarEnabled, copies: agentBarCopies }
-                };
-
-                const cartForAgent = (!agentBarEnabled || !agentBarIp.trim()) && agentDapurEnabled
-                    ? lastCart.map(it => ({ ...it, fnbType: 'FOOD' }))
-                    : lastCart;
-
-                const payload = {
-                    sale: lastSale,
-                    cart: cartForAgent,
-                    companyName: finalDisplayName,
-                    store: baseStore,
-                    config: fullConfig,
-                    targets: [target]
-                };
-
-                const res = await fetch(`${agentBaseUrlRef.current}/print`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(payload)
-                });
-                const data = await res.json();
-                const targetResult = data.results?.[target];
-
-                if (targetResult?.success) {
-                    toast.success(`Tiket ${target.toUpperCase()} berhasil dicetak! (${targetResult.copiesPrinted || 1}x)`, { 
-                        id: `agent-print-${target}`, 
-                        duration: 4000 
-                    });
-                } else if (targetResult?.skipped) {
-                    toast(`Tiket ${target.toUpperCase()} dilewati: ${targetResult.reason || 'Tidak ada item'}`, { 
-                        id: `agent-print-${target}`, 
-                        duration: 4000 
-                    });
-                } else if (targetResult?.error) {
-                    playPrinterAlertSound();
-                    toast.error(`⚠️ Printer ${target.toUpperCase()} GAGAL: ${targetResult.error}`, { 
-                        id: `agent-print-${target}`, 
-                        duration: 8000 
-                    });
-                } else {
-                    toast.success(`Perintah cetak ${target.toUpperCase()} terkirim`, { id: `agent-print-${target}` });
-                }
-                return;
-            } catch (e: any) {
-                console.error("Print agent target error:", e);
-                playPrinterAlertSound();
-                toast.error(`Gagal koneksi ke Print Agent: ${e.message}`, { id: `agent-print-${target}` });
-            }
+        if (!lastSale || lastCart.length === 0) {
+            toast.error("Tidak ada data struk untuk dicetak");
+            return;
         }
-        triggerBrowserPrint(target);
+        if (isPrintingRef.current) return;
+        isPrintingRef.current = true;
+        setIsPrinting(true);
+        const finalDisplayName = receiptStoreName.trim() || companyName || "AIVOLA POS";
+        const baseStore = {
+            name: finalDisplayName,
+            address: receiptStoreAddress.trim(),
+            phone: receiptStorePhone.trim(),
+            footer: receiptStoreFooter.trim()
+        };
+        const fullConfig = {
+            kasir: { ip: agentKasirIp.trim(), port: 9100, enabled: agentKasirEnabled, copies: agentKasirCopies },
+            dapur: { ip: agentDapurIp.trim(), port: 9100, enabled: agentDapurEnabled, copies: agentDapurCopies },
+            bar: { ip: agentBarIp.trim(), port: 9100, enabled: agentBarEnabled, copies: agentBarCopies }
+        };
+        const cartForAgent = (!agentBarEnabled || !agentBarIp.trim()) && agentDapurEnabled
+            ? lastCart.map(it => ({ ...it, fnbType: 'FOOD' }))
+            : lastCart;
+
+        try {
+            const agentReady = await ensureAgentReachable();
+            if (agentReady) {
+                try {
+                    toast.loading(`Mengirim ke printer ${target.toUpperCase()}...`, { id: `agent-print-${target}` });
+
+                    const payload = {
+                        sale: lastSale,
+                        cart: cartForAgent,
+                        companyName: finalDisplayName,
+                        store: baseStore,
+                        config: fullConfig,
+                        targets: [target]
+                    };
+
+                    const res = await fetchWithTimeout(`${agentBaseUrlRef.current}/print`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(payload)
+                    }, 45000);
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok || !data?.success) {
+                        throw new Error(data?.error || `Print Agent gagal (HTTP ${res.status})`);
+                    }
+                    const targetResult = data.results?.[target];
+
+                    if (targetResult?.success) {
+                        if (lastSale?.invoiceNumber) {
+                            setFailedPrintJobs(prev => prev.filter(j => !(j.invoiceNumber === lastSale.invoiceNumber && j.target === target)));
+                        }
+                        toast.success(`Tiket ${target.toUpperCase()} berhasil dicetak! (${targetResult.copiesPrinted || 1}x)`, {
+                            id: `agent-print-${target}`,
+                            duration: 4000
+                        });
+                    } else if (targetResult?.skipped) {
+                        toast(`Tiket ${target.toUpperCase()} dilewati: ${targetResult.reason || 'Tidak ada item'}`, {
+                            id: `agent-print-${target}`,
+                            duration: 4000
+                        });
+                    } else if (targetResult?.error) {
+                        playPrinterAlertSound();
+                        addFailedPrintJob(target, targetResult.error, lastSale, cartForAgent, baseStore, finalDisplayName, fullConfig);
+                        toast.error(`⚠️ Printer ${target.toUpperCase()} GAGAL: ${targetResult.error}`, {
+                            id: `agent-print-${target}`,
+                            duration: 8000
+                        });
+                    } else {
+                        toast.success(`Perintah cetak ${target.toUpperCase()} terkirim`, { id: `agent-print-${target}` });
+                    }
+                    return;
+                } catch (e: any) {
+                    console.error("Print agent target error:", e);
+                    playPrinterAlertSound();
+                    addFailedPrintJob(target, e.message || 'Koneksi Print Agent terputus', lastSale, cartForAgent, baseStore, finalDisplayName, fullConfig);
+                    toast.error(`Gagal koneksi ke Print Agent: ${e.message}`, { id: `agent-print-${target}` });
+                }
+            }
+            triggerBrowserPrint(target);
+        } finally {
+            isPrintingRef.current = false;
+            setIsPrinting(false);
+        }
     };
 
     const handleTestAgentPrint = async (target: string, ip: string) => {
@@ -742,22 +932,22 @@ export default function POSPage() {
         const copies = target === 'kasir' ? agentKasirCopies : (target === 'dapur' ? agentDapurCopies : agentBarCopies);
         setAgentTesting(target);
         try {
-            const res = await fetch(`${agentBaseUrlRef.current}/test-print`, {
+            const res = await fetchWithTimeout(`${agentBaseUrlRef.current}/test-print`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ target, ip: ip.trim(), copies })
-            });
+            }, 30000);
             const data = await res.json();
             if (data.success) {
                 // Fallback otomatis jika LAN Print Agent di PC kasir masih versi lama (belum support copiesPrinted)
                 if (!data.copiesPrinted && copies > 1) {
                     for (let i = 2; i <= copies; i++) {
                         await new Promise(r => setTimeout(r, 350));
-                        await fetch(`${agentBaseUrlRef.current}/test-print`, {
+                        await fetchWithTimeout(`${agentBaseUrlRef.current}/test-print`, {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({ target, ip: ip.trim(), copies: 1 })
-                        });
+                        }, 30000);
                     }
                 }
                 toast.success(`Test print ${target.toUpperCase()} (${ip.trim()}) ${copies}x berhasil!`);
@@ -807,11 +997,11 @@ export default function POSPage() {
 
         if (printAgentOnline) {
             try {
-                const res = await fetch(`${agentBaseUrlRef.current}/config`, {
+                const res = await fetchWithTimeout(`${agentBaseUrlRef.current}/config`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(newConfig)
-                });
+                }, 5000);
                 if (res.ok) {
                     toast.success("Pengaturan identitas struk & printer berhasil disimpan!");
                     setShowAgentSettingsModal(false);
@@ -907,7 +1097,9 @@ export default function POSPage() {
             qty: Number(it.quantity || it.qty) || 1,
             stock: 999,
             unit: 'pcs',
-            modifiers: it.modifiers
+            modifiers: it.modifiers,
+            fnbType: it.fnbType || it.product?.fnbType,
+            category: it.category || it.product?.category
         }));
         setLastCart(formattedCart);
         setLastSale({
@@ -1043,67 +1235,101 @@ export default function POSPage() {
             const shouldPrintKasir = overridePrintKasirSlip !== undefined ? overridePrintKasirSlip : holdPrintKasirSlip;
 
             // Cetak tiket jika printer agent aktif dan opsi cetak dipilih
-            if (printAgentOnline && (shouldPrintKB || shouldPrintKasir)) {
-                try {
-                    const finalDisplayName = receiptStoreName.trim() || companyName || "AIVOLA POS";
-                    const baseStore = {
-                        name: finalDisplayName,
-                        address: receiptStoreAddress.trim(),
-                        phone: receiptStorePhone.trim(),
-                        footer: receiptStoreFooter.trim()
-                    };
-                    const fullConfig = {
-                        kasir: { ip: agentKasirIp.trim(), port: 9100, enabled: agentKasirEnabled && shouldPrintKasir, copies: agentKasirCopies },
-                        dapur: { ip: agentDapurIp.trim(), port: 9100, enabled: agentDapurEnabled && shouldPrintKB, copies: agentDapurCopies },
-                        bar: { ip: agentBarIp.trim(), port: 9100, enabled: agentBarEnabled && shouldPrintKB, copies: agentBarCopies }
-                    };
+            let holdPrintFailed = false;
+            const wantPrintOnHold = shouldPrintKB || shouldPrintKasir;
+            const agentReadyForHold = wantPrintOnHold ? await ensureAgentReachable() : false;
+            const finalDisplayNameForHold = receiptStoreName.trim() || companyName || "AIVOLA POS";
+            const baseStoreForHold = {
+                name: finalDisplayNameForHold,
+                address: receiptStoreAddress.trim(),
+                phone: receiptStorePhone.trim(),
+                footer: receiptStoreFooter.trim()
+            };
+            const fullConfigForHold = {
+                kasir: { ip: agentKasirIp.trim(), port: 9100, enabled: agentKasirEnabled, copies: agentKasirCopies },
+                dapur: { ip: agentDapurIp.trim(), port: 9100, enabled: agentDapurEnabled, copies: agentDapurCopies },
+                bar: { ip: agentBarIp.trim(), port: 9100, enabled: agentBarEnabled, copies: agentBarCopies }
+            };
+            const cartForHoldAgent = (!agentBarEnabled || !agentBarIp.trim()) && agentDapurEnabled
+                ? cart.map(it => ({ ...it, fnbType: 'FOOD' }))
+                : cart;
+            const holdSalePayload = {
+                invoiceNumber: `HOLD #${queueNum}`,
+                queueNumber: queueNum,
+                customerName: finalLabel,
+                cashierName: typeof window !== 'undefined' ? localStorage.getItem('userName') || 'Kasir' : 'Kasir',
+                saleType,
+                isHoldBill: true,
+                totalAmount: finalTotalAmount,
+                taxAmount: taxRate > 0 ? Math.round(finalTotalAmount * (taxRate / 100)) : 0,
+                taxRate,
+                createdAt: new Date()
+            };
 
-                    const cartForAgent = (!agentBarEnabled || !agentBarIp.trim()) && agentDapurEnabled
-                        ? cart.map(it => ({ ...it, fnbType: 'FOOD' }))
-                        : cart;
+            if (wantPrintOnHold && !agentReadyForHold) {
+                holdPrintFailed = true;
+                playPrinterAlertSound();
+                if (shouldPrintKB && agentDapurEnabled) {
+                    addFailedPrintJob('dapur', 'Print Agent LAN tidak terhubung', holdSalePayload, cartForHoldAgent, baseStoreForHold, finalDisplayNameForHold, fullConfigForHold);
+                }
+                if (shouldPrintKB && agentBarEnabled && agentBarIp.trim()) {
+                    addFailedPrintJob('bar', 'Print Agent LAN tidak terhubung', holdSalePayload, cartForHoldAgent, baseStoreForHold, finalDisplayNameForHold, fullConfigForHold);
+                }
+                toast.error(`⚠️ Hold #${queueNum} tersimpan, TAPI Print Agent LAN offline! Nyalakan start.bat lalu klik "Cetak Ulang" di bar merah atas.`, { duration: 9000 });
+            } else if (agentReadyForHold && wantPrintOnHold) {
+                const printTargets: string[] = [];
+                if (shouldPrintKasir && agentKasirEnabled) printTargets.push('kasir');
+                if (shouldPrintKB && agentDapurEnabled) printTargets.push('dapur');
+                if (shouldPrintKB && agentBarEnabled) printTargets.push('bar');
 
-                    const printTargets: string[] = [];
-                    if (shouldPrintKasir && agentKasirEnabled) printTargets.push('kasir');
-                    if (shouldPrintKB && agentDapurEnabled) printTargets.push('dapur');
-                    if (shouldPrintKB && agentBarEnabled) printTargets.push('bar');
-
-                    if (printTargets.length > 0) {
-                        const holdSalePayload = {
-                            invoiceNumber: `HOLD #${queueNum}`,
-                            queueNumber: queueNum,
-                            customerName: finalLabel,
-                            cashierName: typeof window !== 'undefined' ? localStorage.getItem('userName') || 'Kasir' : 'Kasir',
-                            saleType,
-                            isHoldBill: true,
-                            totalAmount: finalTotalAmount,
-                            taxAmount: taxRate > 0 ? Math.round(finalTotalAmount * (taxRate / 100)) : 0,
-                            taxRate,
-                            createdAt: new Date()
-                        };
-
-                        await fetch(`${agentBaseUrlRef.current}/print`, {
+                if (printTargets.length > 0) {
+                    try {
+                        const printRes = await fetchWithTimeout(`${agentBaseUrlRef.current}/print`, {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
                                 sale: holdSalePayload,
-                                cart: cartForAgent,
-                                companyName: finalDisplayName,
-                                store: baseStore,
-                                config: fullConfig,
+                                cart: cartForHoldAgent,
+                                companyName: finalDisplayNameForHold,
+                                store: baseStoreForHold,
+                                config: fullConfigForHold,
                                 targets: printTargets
                             })
-                        }).catch(e => console.warn("Gagal kirim print hold:", e));
+                        }, 45000);
+                        const printData = await printRes.json().catch(() => ({}));
+                        if (!printRes.ok || !printData?.success) {
+                            throw new Error(printData?.error || `Print Agent gagal (HTTP ${printRes.status})`);
+                        }
+                        for (const t of printTargets as Array<'kasir' | 'dapur' | 'bar'>) {
+                            const r = printData?.results?.[t];
+                            if (r?.error) {
+                                holdPrintFailed = true;
+                                addFailedPrintJob(t, r.error, holdSalePayload, cartForHoldAgent, baseStoreForHold, finalDisplayNameForHold, fullConfigForHold);
+                            }
+                        }
+                        if (holdPrintFailed) {
+                            playPrinterAlertSound();
+                            toast.error(`⚠️ Hold #${queueNum} tersimpan, TAPI cetak Dapur/Bar GAGAL! Klik "Cetak Ulang" di bar merah atas.`, { duration: 9000 });
+                        }
+                    } catch (printErr: any) {
+                        console.error("Hold bill print error:", printErr);
+                        holdPrintFailed = true;
+                        playPrinterAlertSound();
+                        if (shouldPrintKB && agentDapurEnabled) {
+                            addFailedPrintJob('dapur', printErr?.message || 'Koneksi Print Agent gagal', holdSalePayload, cartForHoldAgent, baseStoreForHold, finalDisplayNameForHold, fullConfigForHold);
+                        }
+                        toast.error(`⚠️ Hold #${queueNum} tersimpan, TAPI gagal kirim ke Print Agent!`, { duration: 8000 });
                     }
-                } catch (printErr) {
-                    console.error("Hold bill print error:", printErr);
                 }
             }
 
-            const printInfoMsg = shouldPrintKB 
-                ? (shouldPrintKasir ? ' • Tiket Dapur, Bar & Slip Kasir Dicetak' : ' • Tiket Dapur & Bar Dicetak')
-                : (shouldPrintKasir ? ' • Slip Kasir Dicetak' : '');
+            if (!holdPrintFailed) {
+                const printInfoMsg = shouldPrintKB
+                    ? (shouldPrintKasir ? ' • Tiket Dapur, Bar & Slip Kasir Dicetak' : ' • Tiket Dapur & Bar Dicetak')
+                    : (shouldPrintKasir ? ' • Slip Kasir Dicetak' : '');
 
-            toast.success(`Pesanan "${finalLabel}" berhasil ditahan! Antrean #${queueNum}${printInfoMsg}`);
+                toast.success(`Pesanan "${finalLabel}" berhasil ditahan! Antrean #${queueNum}${printInfoMsg}`);
+            }
             setCart([]);
             setActivePendingBillId(null);
             setActivePendingBillLabel('');
@@ -1150,6 +1376,8 @@ export default function POSPage() {
                 image: item.image || existingProd?.image,
                 category: existingProd?.category,
                 categoryId: existingProd?.categoryId,
+                fnbType: item.fnbType || existingProd?.fnbType,
+                notes: item.notes,
                 modifiers: item.modifiers || null,
                 cartId: item.cartId || `${prodId}-${Date.now()}-${idx}`,
                 isDiscountable: item.isDiscountable !== undefined ? item.isDiscountable : (existingProd?.isDiscountable ?? true)
@@ -1640,6 +1868,45 @@ export default function POSPage() {
 
     return (
         <DashboardLayout>
+            {failedPrintJobs.length > 0 && (
+                <div className="mb-3 mx-2 p-3 rounded-2xl bg-rose-600/20 border-2 border-rose-500/60 shadow-lg shadow-rose-950/40 flex flex-col gap-2 animate-in fade-in slide-in-from-top-2">
+                    <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-rose-200 font-black text-xs uppercase tracking-wider">
+                            <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 animate-pulse" />
+                            <span>⚠️ {failedPrintJobs.length} Tiket Printer GAGAL Tercetak — Segera Cetak Ulang!</span>
+                        </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                        {failedPrintJobs.map((job) => (
+                            <div key={job.id} className="flex items-center gap-2 bg-slate-950/80 border border-rose-500/40 rounded-xl px-3 py-1.5 text-xs">
+                                <span className="font-black uppercase text-orange-300">
+                                    {job.target === 'dapur' ? '🍳 DAPUR' : (job.target === 'bar' ? '☕ BAR' : '🧾 KASIR')}
+                                </span>
+                                <span className="text-white font-bold">{job.customerName}</span>
+                                <span className="text-slate-400 font-mono text-[10px]">({job.invoiceNumber})</span>
+                                <span className="text-rose-300 text-[10px] hidden sm:inline">• {job.error}</span>
+                                <button
+                                    type="button"
+                                    disabled={retryingFailedJobId === job.id}
+                                    onClick={() => handleRetryFailedJob(job)}
+                                    className="ml-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-black text-[10px] uppercase tracking-wider flex items-center gap-1 disabled:opacity-50"
+                                >
+                                    <RefreshCw className={`h-3 w-3 ${retryingFailedJobId === job.id ? 'animate-spin' : ''}`} />
+                                    {retryingFailedJobId === job.id ? 'Mengirim...' : 'Cetak Ulang'}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setFailedPrintJobs(prev => prev.filter(j => j.id !== job.id))}
+                                    className="text-slate-400 hover:text-white p-0.5"
+                                    title="Abaikan peringatan ini"
+                                >
+                                    <X className="h-3.5 w-3.5" />
+                                </button>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            )}
             <div className="flex flex-col lg:flex-row h-[calc(100vh-140px)] gap-8 overflow-hidden p-2">
                 
                 {/* LEFT: Product Section */}
@@ -2924,7 +3191,7 @@ export default function POSPage() {
                         )}
 
                         {/* 2. TIKET DAPUR (KITCHEN) - Sesuai jumlah rangkap agentDapurCopies */}
-                        {(browserPrintTarget === 'all' || browserPrintTarget === 'dapur') && agentDapurEnabled && lastCart.some(it => !isBeverageItem(it)) && (
+                        {(browserPrintTarget === 'all' || browserPrintTarget === 'dapur') && agentDapurEnabled && (!agentBarEnabled || !agentBarIp.trim() || lastCart.some(it => !isBeverageItem(it))) && (
                             Array.from({ length: Math.max(1, agentDapurCopies) }).map((_, copyIdx) => (
                                 <div
                                     key={`dapur-copy-${copyIdx}`}
@@ -2959,7 +3226,7 @@ export default function POSPage() {
                                     </div>
 
                                     <div className="space-y-2 mb-3">
-                                        {lastCart.filter(it => !isBeverageItem(it)).map((item, idx) => (
+                                        {((!agentBarEnabled || !agentBarIp.trim()) ? lastCart : lastCart.filter(it => !isBeverageItem(it))).map((item, idx) => (
                                             <div key={idx} className="border-b border-dotted border-gray-400 pb-1.5">
                                                 <div className="font-black text-[12px]">{item.qty}x {item.name}</div>
                                                 {item.modifiers && Object.keys(item.modifiers).length > 0 && (
@@ -3074,6 +3341,7 @@ export default function POSPage() {
                             
                             <div className="flex flex-col gap-3">
                                 <button 
+                                    disabled={isPrinting}
                                     onClick={() => {
                                         if (lastSale?.wasResumedFromHold) {
                                             handlePrintTarget('kasir');
@@ -3081,14 +3349,16 @@ export default function POSPage() {
                                             handlePrintAll();
                                         }
                                     }}
-                                    className={`flex items-center justify-center gap-3 w-full py-5 text-white rounded-[24px] text-[10px] font-black uppercase tracking-[0.3em] shadow-2xl transition-all active:scale-95 italic border-b-4 ${
+                                    className={`flex items-center justify-center gap-3 w-full py-5 text-white rounded-[24px] text-[10px] font-black uppercase tracking-[0.3em] shadow-2xl transition-all active:scale-95 italic border-b-4 disabled:opacity-60 disabled:cursor-wait ${
                                         lastSale?.wasResumedFromHold 
                                             ? "bg-emerald-600 hover:bg-emerald-500 shadow-emerald-500/20 border-emerald-900" 
                                             : "bg-blue-600 hover:bg-blue-500 shadow-blue-500/20 border-blue-900"
                                     }`}
                                 >
                                     <Printer className="h-4 w-4 stroke-[3px]" />
-                                    {lastSale?.wasResumedFromHold ? (
+                                    {isPrinting ? (
+                                        <span>Mengirim ke Printer...</span>
+                                    ) : lastSale?.wasResumedFromHold ? (
                                         <span>Cetak Struk Kasir (Pelanggan)</span>
                                     ) : (
                                         printAgentOnline ? "Cetak Otomatis (Semua Printer)" : (browserCombineTickets ? "Cetak Gabungan (Kasir+Dapur+Bar)" : "Cetak Struk Kasir")
@@ -3099,17 +3369,19 @@ export default function POSPage() {
                                 <div className="grid grid-cols-3 gap-2">
                                     <button
                                         type="button"
+                                        disabled={isPrinting}
                                         onClick={() => handlePrintTarget('kasir')}
-                                        className="py-3 px-2 rounded-2xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700/60 text-slate-200 text-[10px] font-black uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 shadow-sm active:scale-95"
+                                        className="py-3 px-2 rounded-2xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700/60 text-slate-200 text-[10px] font-black uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 shadow-sm active:scale-95 disabled:opacity-50"
                                         title="Cetak ulang struk kasir saja"
                                     >
                                         <Printer className="h-3.5 w-3.5 text-blue-400" /> Kasir
                                     </button>
-                                    {agentDapurEnabled && lastCart.some(it => !isBeverageItem(it)) ? (
+                                    {agentDapurEnabled && (!agentBarEnabled || !agentBarIp.trim() || lastCart.some(it => !isBeverageItem(it))) ? (
                                         <button
                                             type="button"
+                                            disabled={isPrinting}
                                             onClick={() => handlePrintTarget('dapur')}
-                                            className="py-3 px-2 rounded-2xl bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/40 text-orange-300 text-[10px] font-black uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 shadow-sm active:scale-95"
+                                            className="py-3 px-2 rounded-2xl bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/40 text-orange-300 text-[10px] font-black uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 shadow-sm active:scale-95 disabled:opacity-50"
                                             title="Cetak ulang tiket pesanan ke printer dapur"
                                         >
                                             🍳 Dapur
@@ -3126,8 +3398,9 @@ export default function POSPage() {
                                     {agentBarEnabled && lastCart.some(it => isBeverageItem(it)) ? (
                                         <button
                                             type="button"
+                                            disabled={isPrinting}
                                             onClick={() => handlePrintTarget('bar')}
-                                            className="py-3 px-2 rounded-2xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/40 text-teal-300 text-[10px] font-black uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 shadow-sm active:scale-95"
+                                            className="py-3 px-2 rounded-2xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/40 text-teal-300 text-[10px] font-black uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 shadow-sm active:scale-95 disabled:opacity-50"
                                             title="Cetak ulang tiket pesanan ke printer bar"
                                         >
                                             ☕ Bar
@@ -3372,7 +3645,9 @@ export default function POSPage() {
                                     <h3 className="text-base font-black uppercase tracking-wider text-white">Pengaturan Struk & Printer</h3>
                                     <p className="text-xs text-slate-400">
                                         Agent LAN: {printAgentOnline ? (
-                                            <span className="text-emerald-400 font-bold">🟢 Online (Port 18181)</span>
+                                            <span className="text-emerald-400 font-bold">
+                                                🟢 Online (Port 18181{agentVersion ? ` • v${agentVersion}` : ''})
+                                            </span>
                                         ) : (
                                             <span className="text-slate-400 font-bold">⚪ Standby / Browser Print</span>
                                         )}
