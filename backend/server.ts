@@ -228,6 +228,8 @@ const runAutoMigration = async () => {
     `ALTER TABLE "B2BContractItem" ADD COLUMN IF NOT EXISTS "conversionFactor" DOUBLE PRECISION DEFAULT 1`,
     `ALTER TABLE "Customer" ADD COLUMN IF NOT EXISTS "picName" TEXT`,
     `ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "includeInPayroll" BOOLEAN NOT NULL DEFAULT true`,
+    `ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "transportAllowance" DOUBLE PRECISION NOT NULL DEFAULT 0`,
+    `ALTER TABLE "Payroll" ADD COLUMN IF NOT EXISTS "transportAllowance" DOUBLE PRECISION NOT NULL DEFAULT 0`,
     `ALTER TABLE "Product" ALTER COLUMN "trackStock" SET DEFAULT false`,
     // Performance indexes to prevent Disk IO exhaustion
     `CREATE INDEX IF NOT EXISTS "idx_notification_company_user_created" ON "Notification" ("companyId", "userId", "createdAt" DESC)`,
@@ -5174,7 +5176,7 @@ app.post('/api/users', tenantMiddleware, async (req: Request, res: Response) => 
       name, email, password, role, companyId, branchId, shiftId,
       basicSalary, allowance, overtimeRate, jobTitle, division,
       grade, joinDate, contractEndDate, reportToId,
-      bpjsKesehatan, bpjsKetenagakerjaan, mealAllowance,
+      bpjsKesehatan, bpjsKetenagakerjaan, mealAllowance, transportAllowance,
       taxStatus, isTaxable, isAttendanceExempt, includeInPayroll, salesTarget
     } = req.body;
 
@@ -5294,6 +5296,7 @@ app.post('/api/users', tenantMiddleware, async (req: Request, res: Response) => 
         bpjsKesehatan: !!bpjsKesehatan,
         bpjsKetenagakerjaan: !!bpjsKetenagakerjaan,
         mealAllowance: mealAllowance ? parseFloat(mealAllowance.toString()) : 0,
+        transportAllowance: transportAllowance ? parseFloat(transportAllowance.toString()) : 0,
         taxStatus: taxStatus || 'TK-0',
         isTaxable: isTaxable === undefined ? true : !!isTaxable,
         isAttendanceExempt: !!isAttendanceExempt,
@@ -5337,7 +5340,7 @@ app.put('/api/users/:id', tenantMiddleware, async (req: Request, res: Response) 
       name, email, role, basicSalary, allowance, overtimeRate,
       jobTitle, division, grade, joinDate, contractEndDate,
       reportToId, branchId, isActive, resignDate,
-      bpjsKesehatan, bpjsKetenagakerjaan, mealAllowance,
+      bpjsKesehatan, bpjsKetenagakerjaan, mealAllowance, transportAllowance,
       taxStatus, isTaxable, isAttendanceExempt, includeInPayroll, salesTarget
     } = req.body;
 
@@ -5403,6 +5406,7 @@ app.put('/api/users/:id', tenantMiddleware, async (req: Request, res: Response) 
         bpjsKesehatan: bpjsKesehatan !== undefined ? !!bpjsKesehatan : undefined,
         bpjsKetenagakerjaan: bpjsKetenagakerjaan !== undefined ? !!bpjsKetenagakerjaan : undefined,
         mealAllowance: mealAllowance !== undefined ? parseFloat(mealAllowance.toString()) : undefined,
+        transportAllowance: transportAllowance !== undefined && transportAllowance !== '' ? parseFloat(transportAllowance.toString()) : undefined,
         taxStatus: taxStatus !== undefined ? taxStatus : undefined,
         isTaxable: isTaxable !== undefined ? !!isTaxable : undefined,
         isAttendanceExempt: isAttendanceExempt !== undefined ? !!isAttendanceExempt : undefined,
@@ -7855,13 +7859,13 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
 
       // 6. Final Calculation
       // Gaji Bersih = (Pendapatan Kotor) - (Potongan Absensi + Pinjaman + BPJS Karyawan + PPh 21 + Potongan Sakit)
-      const totalEarnings = (user.basicSalary + (user.allowance || 0) + (user.mealAllowance || 0) + overtimePay + reimbursementPay + bonusPayTotal);
+      const totalEarnings = (user.basicSalary + (user.allowance || 0) + (user.mealAllowance || 0) + (user.transportAllowance || 0) + overtimePay + reimbursementPay + bonusPayTotal);
       const totalDeductionsAll = totalDeductions + loanDeduction + bpjs.employeeDeduction + pph21 + finalSickLeaveDeduction;
 
       const netSalary = totalEarnings - totalDeductionsAll;
 
       // Simpan Draft Payroll
-      const payroll = await prisma.payroll.upsert({
+      const payroll = await (prisma.payroll as any).upsert({
         where: {
           userId_month_year: { userId: user.id, month, year }
         },
@@ -7869,6 +7873,7 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
           basicSalary: user.basicSalary,
           allowance: user.allowance || 0,
           mealAllowance: user.mealAllowance || 0,
+          transportAllowance: user.transportAllowance || 0,
           attendanceCount,
           lateCount,
           deductions: totalDeductions,
@@ -7894,6 +7899,7 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
           basicSalary: user.basicSalary,
           allowance: user.allowance || 0,
           mealAllowance: user.mealAllowance || 0,
+          transportAllowance: user.transportAllowance || 0,
           attendanceCount,
           lateCount,
           deductions: totalDeductions,
@@ -8001,6 +8007,7 @@ app.get('/api/payroll/export', tenantMiddleware, async (req: Request, res: Respo
       { header: 'Gaji Pokok', key: 'basicSalary', width: 15 },
       { header: 'Tunjangan', key: 'allowance', width: 15 },
       { header: 'Uang Makan', key: 'mealAllowance', width: 15 },
+      { header: 'Uang Transport', key: 'transportAllowance', width: 16 },
       { header: 'Bonus/THR', key: 'bonus', width: 15 },
       { header: 'Lembur', key: 'overtime', width: 15 },
       { header: 'Potongan', key: 'deductions', width: 15 },
@@ -8022,6 +8029,7 @@ app.get('/api/payroll/export', tenantMiddleware, async (req: Request, res: Respo
         basicSalary: p.basicSalary,
         allowance: p.allowance,
         mealAllowance: p.mealAllowance || 0,
+        transportAllowance: p.transportAllowance || 0,
         bonus: p.bonusPay,
         overtime: p.overtimePay,
         deductions: p.deductions,
@@ -8030,7 +8038,7 @@ app.get('/api/payroll/export', tenantMiddleware, async (req: Request, res: Respo
       });
 
       // Format currency
-      ['basicSalary', 'allowance', 'mealAllowance', 'bonus', 'overtime', 'deductions', 'netSalary'].forEach(col => {
+      ['basicSalary', 'allowance', 'mealAllowance', 'transportAllowance', 'bonus', 'overtime', 'deductions', 'netSalary'].forEach(col => {
         row.getCell(col).numFmt = '#,##0';
       });
     });
@@ -8143,7 +8151,7 @@ app.patch('/api/payroll/:id', tenantMiddleware, async (req: Request, res: Respon
 app.post('/api/payroll/manual', tenantMiddleware, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const { userId, month, year, basicSalary, allowance, mealAllowance, deductions, bonusPay, status } = req.body;
+    const { userId, month, year, basicSalary, allowance, mealAllowance, transportAllowance, deductions, bonusPay, status } = req.body;
 
     if (!userId || !month || !year) return res.status(400).json({ error: 'User ID, Bulan, dan Tahun wajib diisi.' });
 
@@ -8153,9 +8161,9 @@ app.post('/api/payroll/manual', tenantMiddleware, async (req: Request, res: Resp
       return res.status(403).json({ error: 'Periode buku sudah ditutup. Tidak dapat mencatat gaji manual pada periode ini.' });
     }
 
-    const netSalary = (Number(basicSalary) || 0) + (Number(allowance) || 0) + (Number(mealAllowance) || 0) + (Number(bonusPay) || 0) - (Number(deductions) || 0);
+    const netSalary = (Number(basicSalary) || 0) + (Number(allowance) || 0) + (Number(mealAllowance) || 0) + (Number(transportAllowance) || 0) + (Number(bonusPay) || 0) - (Number(deductions) || 0);
 
-    const payroll = await prisma.payroll.upsert({
+    const payroll = await (prisma.payroll as any).upsert({
       where: {
         userId_month_year: {
           userId: Number(userId),
@@ -8167,6 +8175,7 @@ app.post('/api/payroll/manual', tenantMiddleware, async (req: Request, res: Resp
         basicSalary: Number(basicSalary) || 0,
         allowance: Number(allowance) || 0,
         mealAllowance: Number(mealAllowance) || 0,
+        transportAllowance: Number(transportAllowance) || 0,
         deductions: Number(deductions) || 0,
         bonusPay: Number(bonusPay) || 0,
         netSalary: netSalary,
@@ -8180,6 +8189,7 @@ app.post('/api/payroll/manual', tenantMiddleware, async (req: Request, res: Resp
         basicSalary: Number(basicSalary) || 0,
         allowance: Number(allowance) || 0,
         mealAllowance: Number(mealAllowance) || 0,
+        transportAllowance: Number(transportAllowance) || 0,
         deductions: Number(deductions) || 0,
         bonusPay: Number(bonusPay) || 0,
         netSalary: netSalary,

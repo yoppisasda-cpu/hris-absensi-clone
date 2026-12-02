@@ -164,8 +164,14 @@ export default function PaycheckModal({ isOpen, onClose, payroll, company }: Pay
                                     </div>
                                     {payroll.mealAllowance > 0 && (
                                         <div className="flex justify-between items-center text-[11px] font-black uppercase tracking-widest pt-5">
-                                            <span className="text-slate-500 italic">Nutritional Subsidy</span>
+                                            <span className="text-slate-500 italic">Uang Makan</span>
                                             <span className="text-orange-500">+ {formatCurrency(payroll.mealAllowance)}</span>
+                                        </div>
+                                    )}
+                                    {(payroll.transportAllowance || 0) > 0 && (
+                                        <div className="flex justify-between items-center text-[11px] font-black uppercase tracking-widest pt-5">
+                                            <span className="text-slate-500 italic">Uang Transport</span>
+                                            <span className="text-sky-500">+ {formatCurrency(payroll.transportAllowance)}</span>
                                         </div>
                                     )}
                                     {payroll.reimbursementPay > 0 && (

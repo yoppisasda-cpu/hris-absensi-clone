@@ -42,6 +42,7 @@ interface User {
     resignDate?: string;
     faceReferenceUrl?: string;
     mealAllowance?: number;
+    transportAllowance?: number;
     taxStatus?: string;
     isTaxable?: boolean;
     isAttendanceExempt?: boolean;
@@ -62,7 +63,7 @@ export default function EmployeesPage() {
     const [isSaving, setIsSaving] = useState(false);
     const [formData, setFormData] = useState({
         id: 0, name: '', email: '', password: '', role: 'EMPLOYEE', companyId: '', branchId: '',
-        basicSalary: 0, allowance: 0, salesTarget: 0, mealAllowance: 0, overtimeRate: 0, jobTitle: '', division: '', grade: '', joinDate: '',
+        basicSalary: 0, allowance: 0, salesTarget: 0, mealAllowance: 0, transportAllowance: 0, overtimeRate: 0, jobTitle: '', division: '', grade: '', joinDate: '',
         contractEndDate: '', bpjsKesehatan: false, bpjsKetenagakerjaan: false, reportToId: '',
         taxStatus: 'TK-0', isTaxable: true, isAttendanceExempt: false, includeInPayroll: true
     });
@@ -141,7 +142,7 @@ export default function EmployeesPage() {
             setIsModalOpen(false);
             setFormData({
                 id: 0, name: '', email: '', password: '', role: 'EMPLOYEE', companyId: '', branchId: '',
-                basicSalary: 0, allowance: 0, salesTarget: 0, mealAllowance: 0, overtimeRate: 0, jobTitle: '', division: '', grade: '', joinDate: '',
+                basicSalary: 0, allowance: 0, salesTarget: 0, mealAllowance: 0, transportAllowance: 0, overtimeRate: 0, jobTitle: '', division: '', grade: '', joinDate: '',
                 contractEndDate: '', bpjsKesehatan: false, bpjsKetenagakerjaan: false, reportToId: '',
                 taxStatus: 'TK-0', isTaxable: true, isAttendanceExempt: false, includeInPayroll: true
             });
@@ -206,6 +207,7 @@ export default function EmployeesPage() {
             bpjsKesehatan: user.bpjsKesehatan || false,
             bpjsKetenagakerjaan: user.bpjsKetenagakerjaan || false,
             mealAllowance: user.mealAllowance || 0,
+            transportAllowance: user.transportAllowance || 0,
             reportToId: user.reportToId?.toString() || '',
             taxStatus: user.taxStatus || 'TK-0',
             isTaxable: user.isTaxable !== false,
@@ -302,7 +304,7 @@ export default function EmployeesPage() {
                             setIsEditMode(false);
                             setFormData({
                                 id: 0, name: '', email: '', password: '', role: 'EMPLOYEE', companyId: '', branchId: '',
-                                basicSalary: 0, allowance: 0, salesTarget: 0, mealAllowance: 0, overtimeRate: 0, jobTitle: '', division: '', grade: '', joinDate: '',
+                                basicSalary: 0, allowance: 0, salesTarget: 0, mealAllowance: 0, transportAllowance: 0, overtimeRate: 0, jobTitle: '', division: '', grade: '', joinDate: '',
                                 contractEndDate: '', bpjsKesehatan: false, bpjsKetenagakerjaan: false, reportToId: '',
                                 taxStatus: 'TK-0', isTaxable: true, isAttendanceExempt: false, includeInPayroll: true
                             });
@@ -504,6 +506,7 @@ export default function EmployeesPage() {
                                                 <div className="flex flex-col text-[10px] items-center">
                                                     <span className="text-green-600">Tj: Rp {(user.allowance || 0).toLocaleString('id-ID')}</span>
                                                     <span className="text-orange-600">Mkn: Rp {(user.mealAllowance || 0).toLocaleString('id-ID')}</span>
+                                                    <span className="text-sky-600">Trns: Rp {(user.transportAllowance || 0).toLocaleString('id-ID')}</span>
                                                 </div>
                                                 {user.includeInPayroll === false && (
                                                     <span className="mt-1 inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-slate-200 text-slate-600 border border-slate-300">
@@ -749,6 +752,13 @@ export default function EmployeesPage() {
                                         <div className="relative">
                                             <span className="absolute left-4 top-1/2 -translate-y-1/2 text-sm font-black text-indigo-400">Rp</span>
                                             <input type="number" value={formData.mealAllowance || ''} onChange={e => setFormData({ ...formData, mealAllowance: parseFloat(e.target.value) || 0 })} className="w-full bg-white border border-slate-300 rounded-xl py-3 pl-12 pr-4 text-sm text-slate-950 focus:ring-1 focus:ring-indigo-500 outline-none transition-all" placeholder="0" />
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 italic">Uang Transport</label>
+                                        <div className="relative">
+                                            <span className="absolute left-4 top-1/2 -translate-y-1/2 text-sm font-black text-sky-500">Rp</span>
+                                            <input type="number" value={formData.transportAllowance || ''} onChange={e => setFormData({ ...formData, transportAllowance: parseFloat(e.target.value) || 0 })} className="w-full bg-white border border-slate-300 rounded-xl py-3 pl-12 pr-4 text-sm text-slate-950 focus:ring-1 focus:ring-sky-500 outline-none transition-all" placeholder="0" />
                                         </div>
                                     </div>
                                     <div>

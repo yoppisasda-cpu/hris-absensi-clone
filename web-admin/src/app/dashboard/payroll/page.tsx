@@ -21,6 +21,7 @@ interface PayrollRecord {
     basicSalary: number;
     allowance: number;
     mealAllowance: number;
+    transportAllowance?: number;
     overtimeHours: number;
     overtimePay: number;
     attendanceCount: number;
@@ -69,6 +70,7 @@ export default function PayrollPage() {
         basicSalary: '',
         allowance: '',
         mealAllowance: '',
+        transportAllowance: '',
         deductions: '',
         bonusPay: ''
     });
@@ -131,7 +133,7 @@ export default function PayrollPage() {
             });
             alert('Payroll Manual Berhasil Disimpan!');
             setIsManualModalOpen(false);
-            setManualForm({ userId: '', basicSalary: '', allowance: '', mealAllowance: '', deductions: '', bonusPay: '' });
+            setManualForm({ userId: '', basicSalary: '', allowance: '', mealAllowance: '', transportAllowance: '', deductions: '', bonusPay: '' });
             fetchInitialData();
         } catch (err: any) {
             alert('Gagal simpan payroll manual: ' + (err.response?.data?.error || 'Kesalahan Server'));
@@ -350,9 +352,10 @@ export default function PayrollPage() {
                                         <td className="px-6 py-5">
                                             <div className="flex flex-col gap-1.5">
                                                 <span className="text-emerald-400 font-black italic text-[10px] uppercase tracking-widest bg-emerald-500/10 px-2 py-0.5 rounded-lg border border-emerald-500/10 w-fit">+ {formatCurrency(p.allowance)}</span>
-                                                {(p.mealAllowance > 0 || p.overtimePay > 0 || p.reimbursementPay > 0 || p.bonusPay > 0) && (
+                                                {(p.mealAllowance > 0 || (p.transportAllowance || 0) > 0 || p.overtimePay > 0 || p.reimbursementPay > 0 || p.bonusPay > 0) && (
                                                     <div className="flex flex-wrap gap-1 mt-1">
                                                         {p.mealAllowance > 0 && <span className="text-orange-400/80 font-bold text-[9px] uppercase tracking-tighter">Makan+</span>}
+                                                        {(p.transportAllowance || 0) > 0 && <span className="text-sky-400/80 font-bold text-[9px] uppercase tracking-tighter">Transport+</span>}
                                                         {p.overtimePay > 0 && <span className="text-indigo-400/80 font-bold text-[9px] uppercase tracking-tighter">Lembur+</span>}
                                                         {p.reimbursementPay > 0 && <span className="text-teal-400/80 font-bold text-[9px] uppercase tracking-tighter">Klaim+</span>}
                                                         {p.bonusPay > 0 && <span className="text-orange-500 font-black text-[9px] uppercase tracking-tighter">Bonus+</span>}
@@ -496,6 +499,16 @@ export default function PayrollPage() {
                                         value={manualForm.mealAllowance}
                                         onChange={(e) => setManualForm({...manualForm, mealAllowance: e.target.value})}
                                         className="w-full bg-slate-950 border border-slate-800 rounded-xl py-3 px-4 text-sm text-white focus:ring-1 focus:ring-indigo-500 outline-none transition-all"
+                                        placeholder="0"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 italic">Uang Transport</label>
+                                    <input 
+                                        type="number"
+                                        value={manualForm.transportAllowance}
+                                        onChange={(e) => setManualForm({...manualForm, transportAllowance: e.target.value})}
+                                        className="w-full bg-slate-950 border border-slate-800 rounded-xl py-3 px-4 text-sm text-white focus:ring-1 focus:ring-sky-500 outline-none transition-all"
                                         placeholder="0"
                                     />
                                 </div>
