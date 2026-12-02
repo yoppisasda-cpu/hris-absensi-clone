@@ -227,6 +227,7 @@ const runAutoMigration = async () => {
     `ALTER TABLE "B2BContractItem" ADD COLUMN IF NOT EXISTS "unit" TEXT`,
     `ALTER TABLE "B2BContractItem" ADD COLUMN IF NOT EXISTS "conversionFactor" DOUBLE PRECISION DEFAULT 1`,
     `ALTER TABLE "Customer" ADD COLUMN IF NOT EXISTS "picName" TEXT`,
+    `ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "includeInPayroll" BOOLEAN NOT NULL DEFAULT true`,
     `ALTER TABLE "Product" ALTER COLUMN "trackStock" SET DEFAULT false`,
     // Performance indexes to prevent Disk IO exhaustion
     `CREATE INDEX IF NOT EXISTS "idx_notification_company_user_created" ON "Notification" ("companyId", "userId", "createdAt" DESC)`,
@@ -5174,7 +5175,7 @@ app.post('/api/users', tenantMiddleware, async (req: Request, res: Response) => 
       basicSalary, allowance, overtimeRate, jobTitle, division,
       grade, joinDate, contractEndDate, reportToId,
       bpjsKesehatan, bpjsKetenagakerjaan, mealAllowance,
-      taxStatus, isTaxable, isAttendanceExempt, salesTarget
+      taxStatus, isTaxable, isAttendanceExempt, includeInPayroll, salesTarget
     } = req.body;
 
     const requestorRole = (req as any).userRole;
@@ -5295,7 +5296,8 @@ app.post('/api/users', tenantMiddleware, async (req: Request, res: Response) => 
         mealAllowance: mealAllowance ? parseFloat(mealAllowance.toString()) : 0,
         taxStatus: taxStatus || 'TK-0',
         isTaxable: isTaxable === undefined ? true : !!isTaxable,
-        isAttendanceExempt: !!isAttendanceExempt
+        isAttendanceExempt: !!isAttendanceExempt,
+        includeInPayroll: includeInPayroll === undefined ? true : !!includeInPayroll
       }
     });
 
@@ -5336,7 +5338,7 @@ app.put('/api/users/:id', tenantMiddleware, async (req: Request, res: Response) 
       jobTitle, division, grade, joinDate, contractEndDate,
       reportToId, branchId, isActive, resignDate,
       bpjsKesehatan, bpjsKetenagakerjaan, mealAllowance,
-      taxStatus, isTaxable, isAttendanceExempt, salesTarget
+      taxStatus, isTaxable, isAttendanceExempt, includeInPayroll, salesTarget
     } = req.body;
 
     // 3. Proteksi Role SUPERADMIN
@@ -5385,10 +5387,10 @@ app.put('/api/users/:id', tenantMiddleware, async (req: Request, res: Response) 
         name,
         email,
         role,
-        basicSalary: basicSalary ? parseFloat(basicSalary.toString()) : undefined,
-        allowance: allowance ? parseFloat(allowance.toString()) : undefined,
+        basicSalary: basicSalary !== undefined && basicSalary !== '' ? parseFloat(basicSalary.toString()) : undefined,
+        allowance: allowance !== undefined && allowance !== '' ? parseFloat(allowance.toString()) : undefined,
         salesTarget: salesTarget !== undefined ? parseFloat(salesTarget.toString()) : undefined,
-        overtimeRate: overtimeRate ? parseFloat(overtimeRate.toString()) : undefined,
+        overtimeRate: overtimeRate !== undefined && overtimeRate !== '' ? parseFloat(overtimeRate.toString()) : undefined,
         jobTitle: jobTitle || null,
         division: division || null,
         grade: grade || null,
@@ -5403,7 +5405,8 @@ app.put('/api/users/:id', tenantMiddleware, async (req: Request, res: Response) 
         mealAllowance: mealAllowance !== undefined ? parseFloat(mealAllowance.toString()) : undefined,
         taxStatus: taxStatus !== undefined ? taxStatus : undefined,
         isTaxable: isTaxable !== undefined ? !!isTaxable : undefined,
-        isAttendanceExempt: isAttendanceExempt !== undefined ? !!isAttendanceExempt : undefined
+        isAttendanceExempt: isAttendanceExempt !== undefined ? !!isAttendanceExempt : undefined,
+        includeInPayroll: includeInPayroll !== undefined ? !!includeInPayroll : undefined
       }
     });
 
@@ -7635,12 +7638,31 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
 
     const userRole = (req as any).userRole;
 
-    // 1. Ambil semua karyawan di perusahaan ini
+    // 1. Ambil semua karyawan di perusahaan ini yang masuk hitungan gaji (includeInPayroll: true)
     const company = await prisma.company.findUnique({ where: { id: tenantId } });
-    const users = await prisma.user.findMany({
+
+    // Bersihkan slip gaji DRAFT di periode ini milik karyawan yang dinonaktifkan dari hitungan gaji (tidak menyentuh slip PAID)
+    const excludedUsers = await (prisma.user as any).findMany({
+      where: { companyId: tenantId, includeInPayroll: false },
+      select: { id: true }
+    });
+    if (excludedUsers.length > 0) {
+      await prisma.payroll.deleteMany({
+        where: {
+          companyId: tenantId,
+          month,
+          year,
+          status: 'DRAFT',
+          userId: { in: excludedUsers.map((u: any) => u.id) }
+        }
+      });
+    }
+
+    const users = await (prisma.user as any).findMany({
       where: {
         companyId: tenantId,
-        basicSalary: { gt: 0 }
+        basicSalary: { gt: 0 },
+        includeInPayroll: true
       },
       include: { shift: true }
     });

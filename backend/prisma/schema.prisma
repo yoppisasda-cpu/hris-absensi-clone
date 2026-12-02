@@ -315,6 +315,7 @@ model User {
   taxStatus               String                    @default("TK-0")
   isTaxable               Boolean                   @default(true)
   isAttendanceExempt      Boolean                   @default(false)
+  includeInPayroll        Boolean                   @default(true)
   annualLeaveQuota        Int                       @default(12)
   assets                  Asset[]
   createdAssignments      Assignment[]              @relation("AssignmentCreator")

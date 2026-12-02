@@ -45,6 +45,7 @@ interface User {
     taxStatus?: string;
     isTaxable?: boolean;
     isAttendanceExempt?: boolean;
+    includeInPayroll?: boolean;
 }
 
 export default function EmployeesPage() {
@@ -63,7 +64,7 @@ export default function EmployeesPage() {
         id: 0, name: '', email: '', password: '', role: 'EMPLOYEE', companyId: '', branchId: '',
         basicSalary: 0, allowance: 0, salesTarget: 0, mealAllowance: 0, overtimeRate: 0, jobTitle: '', division: '', grade: '', joinDate: '',
         contractEndDate: '', bpjsKesehatan: false, bpjsKetenagakerjaan: false, reportToId: '',
-        taxStatus: 'TK-0', isTaxable: true, isAttendanceExempt: false
+        taxStatus: 'TK-0', isTaxable: true, isAttendanceExempt: false, includeInPayroll: true
     });
 
     // State untuk Modal Dokumen (Phase 26)
@@ -142,7 +143,7 @@ export default function EmployeesPage() {
                 id: 0, name: '', email: '', password: '', role: 'EMPLOYEE', companyId: '', branchId: '',
                 basicSalary: 0, allowance: 0, salesTarget: 0, mealAllowance: 0, overtimeRate: 0, jobTitle: '', division: '', grade: '', joinDate: '',
                 contractEndDate: '', bpjsKesehatan: false, bpjsKetenagakerjaan: false, reportToId: '',
-                taxStatus: 'TK-0', isTaxable: true, isAttendanceExempt: false
+                taxStatus: 'TK-0', isTaxable: true, isAttendanceExempt: false, includeInPayroll: true
             });
             setIsEditMode(false);
 
@@ -208,7 +209,8 @@ export default function EmployeesPage() {
             reportToId: user.reportToId?.toString() || '',
             taxStatus: user.taxStatus || 'TK-0',
             isTaxable: user.isTaxable !== false,
-            isAttendanceExempt: user.isAttendanceExempt === true
+            isAttendanceExempt: user.isAttendanceExempt === true,
+            includeInPayroll: user.includeInPayroll !== false
         });
         setIsEditMode(true);
         setIsModalOpen(true);
@@ -302,7 +304,7 @@ export default function EmployeesPage() {
                                 id: 0, name: '', email: '', password: '', role: 'EMPLOYEE', companyId: '', branchId: '',
                                 basicSalary: 0, allowance: 0, salesTarget: 0, mealAllowance: 0, overtimeRate: 0, jobTitle: '', division: '', grade: '', joinDate: '',
                                 contractEndDate: '', bpjsKesehatan: false, bpjsKetenagakerjaan: false, reportToId: '',
-                                taxStatus: 'TK-0', isTaxable: true, isAttendanceExempt: false
+                                taxStatus: 'TK-0', isTaxable: true, isAttendanceExempt: false, includeInPayroll: true
                             });
                             setIsModalOpen(true);
                         }}
@@ -503,6 +505,11 @@ export default function EmployeesPage() {
                                                     <span className="text-green-600">Tj: Rp {(user.allowance || 0).toLocaleString('id-ID')}</span>
                                                     <span className="text-orange-600">Mkn: Rp {(user.mealAllowance || 0).toLocaleString('id-ID')}</span>
                                                 </div>
+                                                {user.includeInPayroll === false && (
+                                                    <span className="mt-1 inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-slate-200 text-slate-600 border border-slate-300">
+                                                        Non-Payroll
+                                                    </span>
+                                                )}
                                             </div>
                                         </td>
                                         <td className="px-6 py-4 text-center">
@@ -789,7 +796,7 @@ export default function EmployeesPage() {
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6 p-6 bg-slate-950/50 border border-white/5 rounded-[24px]">
                                     <div className="col-span-2">
                                          <h4 className="text-[10px] font-black text-white/40 uppercase tracking-[0.2em] mb-4 italic flex items-center gap-2">
-                                            <Briefcase className="h-3 w-3 text-indigo-400" /> Pengaturan Bebas Absen (Pengecualian)
+                                            <Briefcase className="h-3 w-3 text-indigo-400" /> Pengaturan Absensi &amp; Hitung Gaji (Payroll)
                                         </h4>
                                     </div>
                                     <div className="col-span-2 md:col-span-1">
@@ -803,6 +810,20 @@ export default function EmployeesPage() {
                                             <div>
                                                 <p className="text-xs font-black uppercase tracking-tight text-white group-hover:text-indigo-400 transition-colors">Bebas Kewajiban Absensi</p>
                                                 <p className="text-[9px] font-bold text-slate-500 mt-1">Tidak ada potongan mangkir & telat</p>
+                                            </div>
+                                        </label>
+                                    </div>
+                                    <div className="col-span-2 md:col-span-1">
+                                        <label className="flex items-start gap-4 p-4 bg-slate-900 border border-slate-800 rounded-2xl cursor-pointer hover:border-emerald-500/30 transition-all group h-full">
+                                            <input
+                                                type="checkbox"
+                                                checked={formData.includeInPayroll}
+                                                onChange={e => setFormData({ ...formData, includeInPayroll: e.target.checked })}
+                                                className="mt-1 h-5 w-5 bg-slate-950 border-slate-700 rounded-lg text-emerald-500 focus:ring-emerald-500/20"
+                                            />
+                                            <div>
+                                                <p className="text-xs font-black uppercase tracking-tight text-white group-hover:text-emerald-400 transition-colors">Hitung Gaji (Masuk Payroll)</p>
+                                                <p className="text-[9px] font-bold text-slate-500 mt-1">Hilangkan centang untuk akun Admin / Kasir / POS Viewer agar tidak ikut dihitung di Manajemen Gaji</p>
                                             </div>
                                         </label>
                                     </div>

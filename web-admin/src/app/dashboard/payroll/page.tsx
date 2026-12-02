@@ -58,7 +58,7 @@ export default function PayrollPage() {
 
     // SaaS Module State
     const [isFinanceOnly, setIsFinanceOnly] = useState(false);
-    const [employees, setEmployees] = useState<{ id: number, name: string }[]>([]);
+    const [employees, setEmployees] = useState<{ id: number, name: string, includeInPayroll?: boolean }[]>([]);
     const [branches, setBranches] = useState<{ id: number, name: string }[]>([]);
     const [selectedBranch, setSelectedBranch] = useState<string>('all');
     
@@ -463,7 +463,7 @@ export default function PayrollPage() {
                                     className="w-full bg-slate-950 border border-slate-800 rounded-xl py-3 px-4 text-sm text-white focus:ring-1 focus:ring-indigo-500 outline-none transition-all cursor-pointer"
                                 >
                                     <option value="">-- Pilih --</option>
-                                    {employees.map(emp => <option key={emp.id} value={emp.id}>{emp.name}</option>)}
+                                    {employees.filter(emp => emp.includeInPayroll !== false).map(emp => <option key={emp.id} value={emp.id}>{emp.name}</option>)}
                                 </select>
                             </div>
                             
