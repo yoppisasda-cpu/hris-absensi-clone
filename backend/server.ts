@@ -11716,7 +11716,8 @@ app.get('/api/finance/income-categories', tenantMiddleware, async (req: Request,
       { name: '[SYSTEM] Hutang Cabang', type: 'NON_OPERATIONAL' },
       { name: '[SYSTEM] Pelunasan Piutang Cabang', type: 'NON_OPERATIONAL' },
       { name: '[SYSTEM] Pencairan Pinjaman Bank/Luar', type: 'NON_OPERATIONAL' },
-      { name: '[SYSTEM] Setoran Modal Owner', type: 'EQUITY' }
+      { name: '[SYSTEM] Setoran Modal Owner', type: 'EQUITY' },
+      { name: '[SYSTEM] Pengembalian / Pencairan Investasi', type: 'NON_OPERATIONAL' }
     ];
     let needsRefetch = false;
     for (const sys of systemCats) {
@@ -11904,7 +11905,8 @@ app.get('/api/finance/expense-categories', tenantMiddleware, async (req: Request
       '[SYSTEM] Piutang Cabang',
       '[SYSTEM] Pelunasan Hutang Cabang',
       '[SYSTEM] Prive / Penarikan Owner',
-      '[SYSTEM] Pelunasan Pokok Pinjaman'
+      '[SYSTEM] Pelunasan Pokok Pinjaman',
+      '[SYSTEM] Investasi / Penyertaan Modal'
     ];
     let needsRefetch = false;
     for (const sys of systemCats) {
@@ -13698,7 +13700,36 @@ app.get('/api/finance/reports/balance-sheet', tenantMiddleware, async (req: Requ
       notes: 'Pinjaman Supplier (Piutang)'
     }));
 
-    const totalAssets = totalCurrentAssets + totalFixedAssets + totalLoans + totalCustomerReceivables + totalPiutangCabang + totalInventoryValue + totalSupplierDeposits + totalSupplierReceivables;
+    // 3g. Assets: Investasi / Penyertaan Modal
+    const investmentExpenses = await prisma.expense.findMany({
+      where: { companyId: tenantId, category: { name: '[SYSTEM] Investasi / Penyertaan Modal' }, status: 'PAID' },
+      orderBy: { date: 'desc' }
+    });
+    const investmentReturnIncomes = await prisma.income.findMany({
+      where: { companyId: tenantId, category: { name: '[SYSTEM] Pengembalian / Pencairan Investasi' } },
+      orderBy: { date: 'desc' }
+    });
+    const totalInvestments = investmentExpenses.reduce((sum, e) => sum + e.amount, 0) - investmentReturnIncomes.reduce((sum, i) => sum + i.amount, 0);
+    const investmentDetails = [
+      ...investmentExpenses.map(e => ({
+        id: `exp-${e.id}`,
+        name: e.paidTo || 'Penyertaan Modal / Investasi',
+        amount: e.amount,
+        notes: e.description || 'Setor Modal / Investasi',
+        date: e.date,
+        type: 'OUTFLOW'
+      })),
+      ...investmentReturnIncomes.map(i => ({
+        id: `inc-${i.id}`,
+        name: i.receivedFrom || 'Pengembalian Investasi',
+        amount: -i.amount,
+        notes: i.description || 'Pengembalian / Pencairan Investasi',
+        date: i.date,
+        type: 'RETURN'
+      }))
+    ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+    const totalAssets = totalCurrentAssets + totalFixedAssets + totalLoans + totalCustomerReceivables + totalPiutangCabang + totalInventoryValue + totalSupplierDeposits + totalSupplierReceivables + totalInvestments;
 
     // 4. Liabilities: Pending Expenses (Hutang Usaha) & Tax Liability (PPN Keluaran)
     const pendingExpenses = await prisma.expense.findMany({
@@ -13858,6 +13889,7 @@ app.get('/api/finance/reports/balance-sheet', tenantMiddleware, async (req: Requ
         totalPiutangCabang: totalPiutangCabang,
         totalSupplierDeposits: totalSupplierDeposits,
         totalSupplierReceivables: totalSupplierReceivables,
+        totalInvestments: totalInvestments,
         accounts,
         fixedAssets: assetsWithBookValue,
         loans: activeLoans,
@@ -13865,7 +13897,8 @@ app.get('/api/finance/reports/balance-sheet', tenantMiddleware, async (req: Requ
         customerReceivableDetails,
         piutangCabangDetails,
         supplierDepositDetails,
-        supplierReceivableDetails
+        supplierReceivableDetails,
+        investmentDetails
       },
       liabilities: {
         total: totalLiabilities,
@@ -13980,7 +14013,18 @@ app.get('/api/finance/reports/balance-sheet/export', tenantMiddleware, async (re
     `, tenantId);
     const totalSupplierReceivables = supplierReceivablesRaw.reduce((sum, s) => sum + Number(s.balance || 0), 0);
 
-    const totalAssets = totalCurrentAssets + totalFixedAssets + totalLoans + totalCustomerReceivables + totalInventoryValue + totalPiutangCabang + totalSupplierDeposits + totalSupplierReceivables;
+    // 3g. Assets: Investasi / Penyertaan Modal
+    const investmentExpenses = await prisma.expense.findMany({
+      where: { companyId: tenantId, category: { name: '[SYSTEM] Investasi / Penyertaan Modal' }, status: 'PAID' },
+      orderBy: { date: 'desc' }
+    });
+    const investmentReturnIncomes = await prisma.income.findMany({
+      where: { companyId: tenantId, category: { name: '[SYSTEM] Pengembalian / Pencairan Investasi' } },
+      orderBy: { date: 'desc' }
+    });
+    const totalInvestments = investmentExpenses.reduce((sum, e) => sum + e.amount, 0) - investmentReturnIncomes.reduce((sum, i) => sum + i.amount, 0);
+
+    const totalAssets = totalCurrentAssets + totalFixedAssets + totalLoans + totalCustomerReceivables + totalInventoryValue + totalPiutangCabang + totalSupplierDeposits + totalSupplierReceivables + totalInvestments;
 
     const pendingExpenses = await prisma.expense.findMany({ where: { companyId: tenantId, status: 'PENDING' } });
     const totalPendingExpenses = pendingExpenses.reduce((sum, e) => sum + e.amount, 0);
@@ -14155,6 +14199,23 @@ app.get('/api/finance/reports/balance-sheet/export', tenantMiddleware, async (re
     worksheet.addRow(['Total Aset Lancar & Piutang', '', totalCurrentAssets + totalSupplierDeposits + totalLoans + totalCustomerReceivables + totalSupplierReceivables + totalInventoryValue + totalPiutangCabang]);
     worksheet.getRow(currentRow).font = { bold: true };
     currentRow += 2;
+
+    if (totalInvestments !== 0 || investmentExpenses.length > 0 || investmentReturnIncomes.length > 0) {
+      const invHeaderRow = worksheet.addRow(['Investasi / Penyertaan Modal']);
+      invHeaderRow.font = { italic: true, bold: true };
+      currentRow++;
+      investmentExpenses.forEach(exp => {
+        worksheet.addRow([`${exp.paidTo || 'Penyertaan Modal'}${exp.description ? ` (${exp.description})` : ''}`, '', exp.amount]);
+        currentRow++;
+      });
+      investmentReturnIncomes.forEach(inc => {
+        worksheet.addRow([`Pengembalian: ${inc.receivedFrom || 'Investasi'}${inc.description ? ` (${inc.description})` : ''}`, '', -inc.amount]);
+        currentRow++;
+      });
+      const invTotalRow = worksheet.addRow(['Total Investasi / Penyertaan Modal', '', totalInvestments]);
+      invTotalRow.font = { bold: true };
+      currentRow += 2;
+    }
 
     worksheet.addRow(['Aset Tetap (Harga Perolehan)']);
     worksheet.getRow(currentRow).font = { italic: true, bold: true };

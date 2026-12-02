@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import DashboardLayout from "@/components/layout/DashboardLayout";
-import { Landmark, Wallet, ShieldCheck, Scale, FileText, Download, Printer, AlertCircle, Info, Building, HandCoins, Package, Save, Clock, Calendar, ArchiveRestore, ChevronDown, ChevronUp } from "lucide-react";
+import { Landmark, Wallet, ShieldCheck, Scale, FileText, Download, Printer, AlertCircle, Info, Building, HandCoins, Package, Save, Clock, Calendar, ArchiveRestore, ChevronDown, ChevronUp, Briefcase } from "lucide-react";
 import api from "@/lib/api";
 import { toast } from "react-hot-toast";
 
@@ -493,6 +493,47 @@ export default function BalanceSheetPage() {
                                         </tr>
                                     )}
 
+                                    {/* INVESTASI & PENYERTAAN MODAL */}
+                                    <tr>
+                                        <td className="px-6 py-3 font-black text-slate-900 text-xs tracking-wider uppercase bg-indigo-50/20 not-italic border-t border-slate-100">INVESTASI / PENYERTAAN MODAL (Investments)</td>
+                                        <td className="px-6 py-3 text-right text-xs font-bold text-indigo-600 italic border-t border-slate-100">Rp {Number(displayData?.assets.totalInvestments || 0).toLocaleString()}</td>
+                                    </tr>
+                                    {((displayData?.assets.totalInvestments || 0) !== 0 || (displayData?.assets.investmentDetails?.length || 0) > 0) ? (
+                                        <>
+                                            <tr
+                                                onClick={() => togglePiutang('investments')}
+                                                className="hover:bg-slate-50 transition-colors cursor-pointer"
+                                            >
+                                                <td className="px-10 py-3 text-sm font-semibold text-slate-600 flex items-center justify-between">
+                                                    <div className="flex items-center gap-2">
+                                                        <Briefcase className="h-3 w-3 text-indigo-500" />
+                                                        Penyertaan Modal / Investasi Usaha Lain
+                                                    </div>
+                                                    {expandedPiutang['investments'] ? <ChevronUp className="h-4 w-4 text-slate-400" /> : <ChevronDown className="h-4 w-4 text-slate-400" />}
+                                                </td>
+                                                <td className="px-6 py-3 text-right text-sm font-bold text-indigo-700">Rp {Number(displayData?.assets.totalInvestments || 0).toLocaleString()}</td>
+                                            </tr>
+                                            {expandedPiutang['investments'] && displayData?.assets.investmentDetails?.map((item: any, idx: number) => (
+                                                <tr key={`inv-${idx}`} className="bg-slate-50/50">
+                                                    <td className="pl-16 pr-6 py-2 text-xs text-slate-600 flex flex-col">
+                                                        <span className="font-semibold text-slate-800">{item.name}</span>
+                                                        <span className="italic text-slate-500">
+                                                            {item.notes}
+                                                            {item.date ? ` • ${new Date(item.date).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}
+                                                        </span>
+                                                    </td>
+                                                    <td className={`px-6 py-2 text-right text-xs font-semibold ${item.amount < 0 ? 'text-rose-600' : 'text-indigo-700'}`}>
+                                                        {item.amount < 0 ? `-Rp ${Math.abs(Number(item.amount)).toLocaleString()}` : `Rp ${Number(item.amount || 0).toLocaleString()}`}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </>
+                                    ) : (
+                                        <tr>
+                                            <td colSpan={2} className="px-10 py-2 text-[10px] text-slate-300 italic">Tidak ada investasi / penyertaan modal aktif</td>
+                                        </tr>
+                                    )}
+
                                     {/* ASSET TETAP */}
                                     <tr>
                                         <td className="px-6 py-3 font-black text-slate-900 text-xs tracking-wider uppercase bg-emerald-50/10 not-italic border-t border-slate-100">ASET TETAP (Fixed Assets)</td>
@@ -549,7 +590,7 @@ export default function BalanceSheetPage() {
                         <div className="p-4 rounded-xl bg-blue-50/50 flex gap-3 items-start border border-blue-100">
                             <Info className="h-4 w-4 text-blue-500 mt-0.5" />
                             <p className="text-[11px] font-medium text-slate-500 italic leading-relaxed">
-                                Aset Lancar mencakup Saldo Kas & Bank. Piutang mencakup Piutang Usaha Outstanding dan Pinjaman Karyawan. Persediaan mencakup nilai buku stok produk fisik. Aset Tetap mencakup nilai buku dari gedung dan peralatan.
+                                Aset Lancar mencakup Saldo Kas & Bank. Piutang mencakup Piutang Usaha Outstanding dan Pinjaman Karyawan. Persediaan mencakup nilai buku stok produk fisik. Investasi / Penyertaan Modal mencakup setoran modal ke usaha/entitas lain. Aset Tetap mencakup nilai buku dari gedung dan peralatan.
                             </p>
                         </div>
                     </div>
