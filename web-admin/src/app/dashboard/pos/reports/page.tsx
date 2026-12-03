@@ -916,8 +916,8 @@ export default function POSReportsPage() {
                                                 Rp {((sale.netTotalAmount !== undefined ? sale.netTotalAmount : sale.totalAmount) - (sale.totalCommission || 0)).toLocaleString()}
                                             </div>
                                         </td>
-                                        <td className="px-6 py-4">
-                                            <div className="flex items-center justify-center gap-2 opacity-100 lg:opacity-0 group-hover:opacity-100 transition-all">
+                                        <td className="px-6 py-4 whitespace-nowrap">
+                                            <div className="flex items-center justify-center gap-2 transition-all">
                                                 <button 
                                                     onClick={() => handleOpenEditRef(sale)}
                                                     className="p-2 rounded-xl bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 border border-amber-500/20 transition-all shadow-xl active:scale-90"
