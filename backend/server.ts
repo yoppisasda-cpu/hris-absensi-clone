@@ -16922,7 +16922,11 @@ app.get('/api/inventory/warehouses', tenantMiddleware, async (req: Request, res:
   try {
     const tenantId = Number((req as any).tenantId);
     const warehouses = await prisma.$queryRawUnsafe(
-      `SELECT * FROM "Warehouse" WHERE "companyId" = $1 ORDER BY "name" ASC`,
+      `SELECT w.*, b.name as "branchName"
+       FROM "Warehouse" w
+       LEFT JOIN "Branch" b ON b.id = w."branchId"
+       WHERE w."companyId" = $1
+       ORDER BY w."name" ASC`,
       tenantId
     );
     res.json(warehouses);
@@ -19201,9 +19205,13 @@ app.delete('/api/sales/:id', tenantMiddleware, async (req: Request, res: Respons
       });
 
       // 3.5. Kembalikan Stok Barang & Bahan Baku (BOM) hanya untuk porsi yang belum diretur
-      const targetWarehouse = await tx.warehouse.findFirst({
-        where: { companyId: tenantId, branchId: sale.branchId, type: 'STORE' }
-      }) || await tx.warehouse.findFirst({
+      const targetWarehouse = (sale.branchId
+        ? (await tx.warehouse.findFirst({
+            where: { companyId: tenantId, branchId: sale.branchId, type: 'STORE' }
+          }) || await tx.warehouse.findFirst({
+            where: { companyId: tenantId, branchId: sale.branchId }
+          }))
+        : null) || await tx.warehouse.findFirst({
         where: { companyId: tenantId, isMain: true }
       }) || await tx.warehouse.findFirst({
         where: { companyId: tenantId }
@@ -21039,9 +21047,13 @@ app.post('/api/sales/:id/return', tenantMiddleware, async (req: Request, res: Re
         `, returnId, item.productId, item.quantity, item.price, item.total);
 
         // Find target warehouse for stock restoration
-        const targetWarehouse = await tx.warehouse.findFirst({
-          where: { companyId: tenantId, branchId: originalSale.branchId, type: 'STORE' }
-        }) || await tx.warehouse.findFirst({
+        const targetWarehouse = (originalSale.branchId
+          ? (await tx.warehouse.findFirst({
+              where: { companyId: tenantId, branchId: originalSale.branchId, type: 'STORE' }
+            }) || await tx.warehouse.findFirst({
+              where: { companyId: tenantId, branchId: originalSale.branchId }
+            }))
+          : null) || await tx.warehouse.findFirst({
           where: { companyId: tenantId, isMain: true }
         }) || await tx.warehouse.findFirst({
           where: { companyId: tenantId }
@@ -22081,9 +22093,13 @@ app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Respon
       }
       // 0. Find correct warehouse for the cashier's branch
       const user = await tx.user.findUnique({ where: { id: userId }, select: { branchId: true } });
-      const warehouse = await tx.warehouse.findFirst({
-        where: { companyId: tenantId, branchId: user?.branchId, type: 'STORE' }
-      }) || await tx.warehouse.findFirst({
+      const warehouse = (user?.branchId
+        ? (await tx.warehouse.findFirst({
+            where: { companyId: tenantId, branchId: user.branchId, type: 'STORE' }
+          }) || await tx.warehouse.findFirst({
+            where: { companyId: tenantId, branchId: user.branchId }
+          }))
+        : null) || await tx.warehouse.findFirst({
         where: { companyId: tenantId, isMain: true }
       }) || await tx.warehouse.findFirst({
         where: { companyId: tenantId }

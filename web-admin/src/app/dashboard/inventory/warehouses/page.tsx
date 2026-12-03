@@ -8,16 +8,21 @@ import { toast } from "react-hot-toast";
 
 export default function WarehousesPage() {
     const [warehouses, setWarehouses] = useState<any[]>([]);
+    const [branches, setBranches] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [editingWarehouse, setEditingWarehouse] = useState<any>(null);
-    const [formData, setFormData] = useState({ name: "", location: "", isMain: false });
+    const [formData, setFormData] = useState({ name: "", location: "", isMain: false, branchId: "" });
 
     const fetchWarehouses = async () => {
         setLoading(true);
         try {
-            const res = await api.get('/inventory/warehouses');
-            setWarehouses(res.data);
+            const [whRes, brRes] = await Promise.all([
+                api.get('/inventory/warehouses'),
+                api.get('/branches').catch(() => ({ data: [] }))
+            ]);
+            setWarehouses(whRes.data);
+            setBranches(Array.isArray(brRes.data) ? brRes.data : []);
         } catch (error) {
             console.error("Gagal mengambil data gudang", error);
             toast.error("Gagal mengambil data gudang");
@@ -33,10 +38,15 @@ export default function WarehousesPage() {
     const handleOpenModal = (warehouse = null) => {
         if (warehouse) {
             setEditingWarehouse(warehouse);
-            setFormData({ name: (warehouse as any).name, location: (warehouse as any).location || "", isMain: (warehouse as any).isMain });
+            setFormData({
+                name: (warehouse as any).name,
+                location: (warehouse as any).location || "",
+                isMain: (warehouse as any).isMain,
+                branchId: (warehouse as any).branchId ? String((warehouse as any).branchId) : ""
+            });
         } else {
             setEditingWarehouse(null);
-            setFormData({ name: "", location: "", isMain: false });
+            setFormData({ name: "", location: "", isMain: false, branchId: "" });
         }
         setIsModalOpen(true);
     };
@@ -44,11 +54,15 @@ export default function WarehousesPage() {
     const handleSubmit = async (e: any) => {
         e.preventDefault();
         try {
+            const payload = {
+                ...formData,
+                branchId: formData.branchId ? Number(formData.branchId) : null
+            };
             if (editingWarehouse) {
-                await api.patch(`/inventory/warehouses/${editingWarehouse.id}`, formData);
+                await api.patch(`/inventory/warehouses/${editingWarehouse.id}`, payload);
                 toast.success("Gudang berhasil diperbarui");
             } else {
-                await api.post('/inventory/warehouses', formData);
+                await api.post('/inventory/warehouses', payload);
                 toast.success("Gudang berhasil ditambahkan");
             }
             setIsModalOpen(false);
@@ -113,7 +127,17 @@ export default function WarehousesPage() {
                                 <Building2 className="h-8 w-8 text-slate-600 group-hover:text-white transition-colors" />
                             </div>
                             
-                            <h3 className="text-2xl font-black italic tracking-tighter text-white uppercase mb-4 text-glow-sm">{w.name}</h3>
+                            <h3 className="text-2xl font-black italic tracking-tighter text-white uppercase mb-2 text-glow-sm">{w.name}</h3>
+                            <div className="mb-3">
+                                <span className={`inline-flex items-center gap-1.5 text-[9px] font-black px-3 py-1 rounded-full uppercase tracking-widest border ${
+                                    w.branchId
+                                        ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                                        : 'bg-slate-800/70 text-slate-400 border-white/10'
+                                }`}>
+                                    <Building2 className="h-3 w-3" />
+                                    {w.branchName || branches.find((b) => b.id === w.branchId)?.name || 'Umum / Tanpa Cabang'}
+                                </span>
+                            </div>
                             <div className="flex items-start gap-3 h-14">
                                 <MapPin className="h-4 w-4 text-indigo-500 mt-1 shrink-0 stroke-[2.5px]" />
                                 <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest italic leading-relaxed group-hover:text-slate-300 transition-colors">
@@ -190,6 +214,22 @@ export default function WarehousesPage() {
                                         value={formData.name}
                                         onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                                     />
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-black uppercase text-slate-500 tracking-[0.2em] mb-3 ml-2 italic">Cabang / Outlet Terkait (POS Stock Routing)</label>
+                                    <select
+                                        className="w-full rounded-[24px] border border-white/5 bg-slate-950 py-5 px-7 text-[11px] font-black text-white focus:border-indigo-500/50 outline-none transition-all italic uppercase tracking-[0.1em]"
+                                        value={formData.branchId}
+                                        onChange={(e) => setFormData({ ...formData, branchId: e.target.value })}
+                                    >
+                                        <option value="">-- UMUM / TANPA CABANG SPESIFIK --</option>
+                                        {branches.map((b) => (
+                                            <option key={b.id} value={b.id}>{b.name}</option>
+                                        ))}
+                                    </select>
+                                    <p className="text-[9px] text-slate-500 mt-2 ml-2 italic">
+                                        Kasir yang terdaftar di cabang ini akan otomatis memotong stok dari gudang ini saat transaksi POS.
+                                    </p>
                                 </div>
                                 <div>
                                     <label className="block text-[10px] font-black uppercase text-slate-500 tracking-[0.2em] mb-3 ml-2 italic">Geolocation Directives</label>
