@@ -19906,7 +19906,14 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
       if (effectiveBranchId === 'null') {
         whereConditions.push(`s."branchId" IS NULL`);
       } else {
-        whereConditions.push(`s."branchId" = ${parseInt(effectiveBranchId as string)}`);
+        const parsedBranchId = parseInt(effectiveBranchId as string);
+        if (!isNaN(parsedBranchId)) {
+          if (isPosViewer || saleType === 'ONLINE') {
+            whereConditions.push(`(s."branchId" = ${parsedBranchId} OR s."branchId" IS NULL OR s."branchId" = 0)`);
+          } else {
+            whereConditions.push(`s."branchId" = ${parsedBranchId}`);
+          }
+        }
       }
     }
 
