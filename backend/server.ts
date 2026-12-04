@@ -19157,7 +19157,7 @@ app.delete('/api/sales/:id', tenantMiddleware, async (req: Request, res: Respons
 
     await prisma.$transaction(async (tx) => {
       // 1. Hapus Pemasukan (Income) terkait & Kurangi Saldo
-      const incomes = await tx.income.findMany({ where: { description: { contains: sale.invoiceNumber } } });
+      const incomes = await tx.income.findMany({ where: { companyId: tenantId, description: { contains: sale.invoiceNumber } } });
       for (const inc of incomes) {
         if (inc.accountId) {
           await tx.financialAccount.update({
@@ -19166,7 +19166,7 @@ app.delete('/api/sales/:id', tenantMiddleware, async (req: Request, res: Respons
           });
         }
       }
-      await tx.income.deleteMany({ where: { description: { contains: sale.invoiceNumber } } });
+      await tx.income.deleteMany({ where: { companyId: tenantId, description: { contains: sale.invoiceNumber } } });
 
       // 2. Hapus Riwayat Poin (Jika ada poin yang digunakan atau didapat dari pesanan ini)
       // (Untuk penyederhanaan, kita abaikan pengembalian poin ke user, hanya menghapus record transaksinya agar database tidak kotor)
@@ -19221,6 +19221,25 @@ app.delete('/api/sales/:id', tenantMiddleware, async (req: Request, res: Respons
         where: { saleId },
         include: { product: { select: { name: true, sku: true, trackStock: true, type: true } } }
       });
+
+      // Prefetch all BOM recipes for items in this sale in 1 query (prevents N+1 inside transaction)
+      const saleItemProductIds = Array.from(
+        new Set(saleItems.map(it => it.productId).filter((id): id is number => Boolean(id)))
+      );
+      const allRecipes: any[] = saleItemProductIds.length > 0
+        ? await tx.$queryRawUnsafe(`
+            SELECT pr.*, p."recipeYield" FROM "ProductRecipe" pr
+            JOIN "Product" p ON pr."productId" = p.id
+            WHERE pr."productId" = ANY($1::int[])
+          `, saleItemProductIds)
+        : [];
+      const recipesByProduct: Record<number, any[]> = {};
+      for (const r of allRecipes) {
+        const pid = Number(r.productId);
+        if (!recipesByProduct[pid]) recipesByProduct[pid] = [];
+        recipesByProduct[pid].push(r);
+      }
+
       for (const item of saleItems) {
         if (!item.productId) continue;
         const productId = item.productId;
@@ -19248,11 +19267,7 @@ app.delete('/api/sales/:id', tenantMiddleware, async (req: Request, res: Respons
         `, productId, qty, `Pembatalan Penjualan Inv ${sale.invoiceNumber}`, targetWarehouse ? targetWarehouse.id : null);
 
         // Return materials stock if it has a recipe
-        const recipes: any[] = await tx.$queryRawUnsafe(`
-          SELECT pr.*, p."recipeYield" FROM "ProductRecipe" pr
-          JOIN "Product" p ON pr."productId" = p.id
-          WHERE pr."productId" = $1
-        `, productId);
+        const recipes = recipesByProduct[productId] || [];
 
         if (recipes.length > 0) {
           const yieldVal = parseFloat(recipes[0].recipeYield) || 1;
@@ -19311,6 +19326,9 @@ app.delete('/api/sales/:id', tenantMiddleware, async (req: Request, res: Respons
           }),
         }
       });
+    }, {
+      maxWait: 15000,
+      timeout: 60000
     });
 
     res.json({ message: 'Penjualan beserta seluruh jurnal terkait berhasil dihapus secara permanen' });
