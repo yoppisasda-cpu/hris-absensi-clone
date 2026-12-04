@@ -185,6 +185,11 @@ export async function getFinancialFlow(tenantIdInput: any): Promise<any> {
             }
         });
 
+        // Simpan total riil sebelum penambahan node penyeimbang (untuk KPI)
+        const actualIncome = totalIncome;
+        const actualExpense = totalExpense;
+        const netCashflow = actualIncome - actualExpense;
+
         // Penyeimbang Aliran Kas (Balancing Node)
         if (totalIncome < totalExpense) {
             const neededCapital = totalExpense - totalIncome;
@@ -238,7 +243,15 @@ export async function getFinancialFlow(tenantIdInput: any): Promise<any> {
             });
         });
 
-        return { nodes, links };
+        return {
+            nodes,
+            links,
+            summary: {
+                totalIncome: actualIncome,
+                totalExpense: actualExpense,
+                netCashflow,
+            },
+        };
     } catch (error) {
         console.error('[Finance Flow AI] Error:', error);
         throw error;

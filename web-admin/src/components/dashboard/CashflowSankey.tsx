@@ -8,6 +8,11 @@ import api from '@/lib/api';
 interface FlowData {
     nodes: { name: string }[];
     links: { source: number; target: number; value: number }[];
+    summary?: {
+        totalIncome: number;
+        totalExpense: number;
+        netCashflow: number;
+    };
 }
 
 function formatCurrency(val: number) {
@@ -67,9 +72,18 @@ export default function CashflowSankey() {
         .map((_, i) => i)
         .filter(i => i !== centerIndex && receiverSet.has(i) && !senderSet.has(i));
 
-    // Calculate totals
+    // Calculate totals (balanced Sankey totals for ribbon scaling)
     const totalIn  = links.filter(l => l.target === centerIndex).reduce((s, l) => s + l.value, 0);
     const totalOut = links.filter(l => l.source === centerIndex).reduce((s, l) => s + l.value, 0);
+
+    // Real KPI totals (excluding Sankey balancing nodes: 'Modal Usaha' & 'Laba Bersih')
+    const actualIn = data.summary?.totalIncome ?? links
+        .filter(l => l.target === centerIndex && nodes[l.source]?.name !== 'Modal Usaha')
+        .reduce((s, l) => s + l.value, 0);
+    const actualOut = data.summary?.totalExpense ?? links
+        .filter(l => l.source === centerIndex && nodes[l.target]?.name !== 'Laba Bersih')
+        .reduce((s, l) => s + l.value, 0);
+    const netCashflow = data.summary?.netCashflow ?? (actualIn - actualOut);
 
     // ---- SVG Layout Constants (Dynamic Height) ----
     const SVG_W = 900;
@@ -217,26 +231,34 @@ export default function CashflowSankey() {
                 </div>
 
                 {/* Summary KPI row */}
-                <div className="grid grid-cols-3 gap-4 mb-8">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
                     <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/20 p-4 flex items-center gap-3">
                         <TrendingUp className="h-5 w-5 text-emerald-400 flex-shrink-0" />
                         <div>
                             <p className="text-[9px] font-black text-emerald-400/70 uppercase tracking-widest">Total Pemasukan</p>
-                            <p className="text-sm font-black text-emerald-300">{formatFull(totalIn)}</p>
+                            <p className="text-sm font-black text-emerald-300">{formatFull(actualIn)}</p>
                         </div>
                     </div>
-                    <div className="rounded-2xl bg-indigo-500/10 border border-indigo-500/20 p-4 flex items-center gap-3">
-                        <Wallet className="h-5 w-5 text-indigo-400 flex-shrink-0" />
+                    <div className={`rounded-2xl p-4 flex items-center gap-3 border ${
+                        netCashflow >= 0
+                            ? 'bg-indigo-500/10 border-indigo-500/20'
+                            : 'bg-amber-500/10 border-amber-500/20'
+                    }`}>
+                        <Wallet className={`h-5 w-5 flex-shrink-0 ${netCashflow >= 0 ? 'text-indigo-400' : 'text-amber-400'}`} />
                         <div>
-                            <p className="text-[9px] font-black text-indigo-400/70 uppercase tracking-widest">Kas Aivola</p>
-                            <p className="text-sm font-black text-indigo-300">{formatFull(totalIn)}</p>
+                            <p className={`text-[9px] font-black uppercase tracking-widest ${netCashflow >= 0 ? 'text-indigo-400/70' : 'text-amber-400/70'}`}>
+                                {netCashflow >= 0 ? 'Arus Kas Bersih (Surplus)' : 'Arus Kas Bersih (Defisit)'}
+                            </p>
+                            <p className={`text-sm font-black ${netCashflow >= 0 ? 'text-indigo-300' : 'text-amber-300'}`}>
+                                {formatFull(netCashflow)}
+                            </p>
                         </div>
                     </div>
                     <div className="rounded-2xl bg-rose-500/10 border border-rose-500/20 p-4 flex items-center gap-3">
                         <TrendingDown className="h-5 w-5 text-rose-400 flex-shrink-0" />
                         <div>
                             <p className="text-[9px] font-black text-rose-400/70 uppercase tracking-widest">Total Pengeluaran</p>
-                            <p className="text-sm font-black text-rose-300">{formatFull(totalOut)}</p>
+                            <p className="text-sm font-black text-rose-300">{formatFull(actualOut)}</p>
                         </div>
                     </div>
                 </div>
