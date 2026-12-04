@@ -38,9 +38,11 @@
 	<string>Aplikasi ini memerlukan akses Bluetooth untuk menghubungkan dan mencetak struk melalui printer thermal Bluetooth terdekat.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>Aplikasi ini memerlukan akses Bluetooth untuk menghubungkan dan mencetak struk melalui printer thermal Bluetooth terdekat.</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsArbitraryLoads</key>
+		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
 	<key>UIApplicationSceneManifest</key>
