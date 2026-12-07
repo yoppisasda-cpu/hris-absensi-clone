@@ -20648,24 +20648,145 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
     wsDashboard.getRow(startCatRow).height = 20;
 
     // Generate & Embed Bar Chart (Margin Sistem vs Margin Simulasi)
+    // Uses opentype.js + bundled Noto Sans TTF to render ALL labels as vector SVG <path>
+    // so text NEVER turns into tofu boxes (□□□) on minimal Linux containers without system fonts.
     try {
       const sharp = require('sharp');
+      const opentype = require('opentype.js');
       const chartCategories = categoriesList.slice(0, 5);
 
+      const candidateFontPaths = [
+        path.resolve(__dirname, 'assets/fonts/noto-sans-regular.ttf'),
+        path.resolve(__dirname, '../assets/fonts/noto-sans-regular.ttf'),
+        path.resolve(process.cwd(), 'assets/fonts/noto-sans-regular.ttf'),
+      ];
+      const chartFontPath = candidateFontPaths.find((p) => fs.existsSync(p));
+      let chartFont: any = (globalThis as any).__aivolaChartFont || null;
+      if (!chartFont && chartFontPath) {
+        const fontBuf = fs.readFileSync(chartFontPath);
+        chartFont = opentype.parse(fontBuf.buffer.slice(fontBuf.byteOffset, fontBuf.byteOffset + fontBuf.byteLength));
+        (globalThis as any).__aivolaChartFont = chartFont;
+      }
+
+      const escapeXml = (s: string) =>
+        String(s)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+
+      const measureText = (text: string, fontSize: number): number => {
+        if (chartFont) {
+          const scale = fontSize / chartFont.unitsPerEm;
+          let w = 0;
+          for (const ch of String(text || '')) {
+            const g = chartFont.charToGlyph(ch);
+            w += (g.advanceWidth || 0) * scale;
+          }
+          return w;
+        }
+        return text.length * fontSize * 0.58;
+      };
+
+      const pathCommandsToD = (commands: any[]): string => {
+        let d = '';
+        for (const cmd of commands) {
+          if (cmd.type === 'M') d += `M${cmd.x.toFixed(2)} ${cmd.y.toFixed(2)}`;
+          else if (cmd.type === 'L') d += `L${cmd.x.toFixed(2)} ${cmd.y.toFixed(2)}`;
+          else if (cmd.type === 'C') d += `C${cmd.x1.toFixed(2)} ${cmd.y1.toFixed(2)} ${cmd.x2.toFixed(2)} ${cmd.y2.toFixed(2)} ${cmd.x.toFixed(2)} ${cmd.y.toFixed(2)}`;
+          else if (cmd.type === 'Q') d += `Q${cmd.x1.toFixed(2)} ${cmd.y1.toFixed(2)} ${cmd.x.toFixed(2)} ${cmd.y.toFixed(2)}`;
+          else if (cmd.type === 'Z') d += 'Z';
+        }
+        return d;
+      };
+
+      const renderTextSvg = (
+        text: string,
+        x: number,
+        y: number,
+        fontSize: number,
+        fill: string,
+        anchor: 'start' | 'middle' | 'end' = 'start',
+        bold = false
+      ): string => {
+        if (!text) return '';
+        if (chartFont) {
+          const scale = fontSize / chartFont.unitsPerEm;
+          const totalW = measureText(text, fontSize);
+          let curX = x;
+          if (anchor === 'middle') curX = x - totalW / 2;
+          else if (anchor === 'end') curX = x - totalW;
+          const strokeAttr = bold
+            ? ` stroke="${fill}" stroke-width="${(fontSize * 0.032).toFixed(2)}" stroke-linejoin="round"`
+            : '';
+          let out = '';
+          for (const ch of String(text)) {
+            const g = chartFont.charToGlyph(ch);
+            const d = pathCommandsToD(g.getPath(curX, y, fontSize).commands || []);
+            if (d) {
+              out += `<path d="${d}" fill="${fill}"${strokeAttr}/>`;
+            }
+            curX += (g.advanceWidth || 0) * scale;
+          }
+          return out;
+        }
+        const fw = bold ? ' font-weight="bold"' : '';
+        return `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-family="sans-serif" font-size="${fontSize}"${fw} fill="${fill}" text-anchor="${anchor}">${escapeXml(text)}</text>`;
+      };
+
+      const truncateToFit = (text: string, fontSize: number, maxWidth: number): string => {
+        if (measureText(text, fontSize) <= maxWidth) return text;
+        let trimmed = text;
+        while (trimmed.length > 1 && measureText(trimmed + '…', fontSize) > maxWidth) {
+          trimmed = trimmed.slice(0, -1).trimEnd();
+        }
+        return trimmed + '…';
+      };
+
+      const wrapLabelLines = (label: string, fontSize: number, maxWidth: number): string[] => {
+        const clean = String(label || '-').trim().toUpperCase();
+        if (measureText(clean, fontSize) <= maxWidth) return [clean];
+        const words = clean.split(/\s+/);
+        if (words.length === 1) return [truncateToFit(clean, fontSize, maxWidth)];
+        const lines: string[] = [];
+        let current = '';
+        for (const word of words) {
+          const candidate = current ? `${current} ${word}` : word;
+          if (measureText(candidate, fontSize) <= maxWidth) {
+            current = candidate;
+          } else {
+            if (current) lines.push(current);
+            current = word;
+            if (lines.length === 1) break;
+          }
+        }
+        if (lines.length === 0) {
+          lines.push(truncateToFit(words[0], fontSize, maxWidth));
+          const rest = words.slice(1).join(' ');
+          if (rest) lines.push(truncateToFit(rest, fontSize, maxWidth));
+        } else if (lines.length === 1) {
+          const usedWordCount = lines[0].split(/\s+/).length;
+          const rest = words.slice(usedWordCount).join(' ');
+          if (rest) lines.push(truncateToFit(rest, fontSize, maxWidth));
+        }
+        return lines.slice(0, 2);
+      };
+
       const chartWidth = 440;
-      const chartHeight = 210;
-      const plotLeft = 50;
-      const plotRight = 420;
+      const chartHeight = 215;
+      const plotLeft = 48;
+      const plotRight = 422;
       const plotWidth = plotRight - plotLeft;
-      const y100 = 30;
-      const y50 = 80;
-      const y0 = 130;
+      const y100 = 28;
+      const y50 = 78;
+      const y0 = 128;
       const barH = 100;
 
       let barsSvg = '';
       const nCats = chartCategories.length || 1;
       const slotW = plotWidth / nCats;
       const barW = Math.min(18, Math.max(12, slotW * 0.22));
+      const labelMaxW = Math.max(40, slotW - 8);
 
       chartCategories.forEach((cat, i) => {
         const cx = plotLeft + (i + 0.5) * slotW;
@@ -20680,37 +20801,37 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
         const ySys = y0 - sysH;
         const ySim = y0 - simH;
 
-        barsSvg += `<rect x="${xSys.toFixed(1)}" y="${ySys.toFixed(1)}" width="${barW}" height="${sysH.toFixed(1)}" fill="#93C5FD" rx="1"/>\n`;
-        barsSvg += `<rect x="${xSim.toFixed(1)}" y="${ySim.toFixed(1)}" width="${barW}" height="${simH.toFixed(1)}" fill="#C2410C" rx="1"/>\n`;
+        barsSvg += `<rect x="${xSys.toFixed(1)}" y="${ySys.toFixed(1)}" width="${barW.toFixed(1)}" height="${sysH.toFixed(1)}" fill="#93C5FD" rx="1.5"/>\n`;
+        barsSvg += `<rect x="${xSim.toFixed(1)}" y="${ySim.toFixed(1)}" width="${barW.toFixed(1)}" height="${simH.toFixed(1)}" fill="#C2410C" rx="1.5"/>\n`;
 
-        const words = cat.name.split(' ');
-        if (words.length > 1 && cat.name.length > 10) {
-          barsSvg += `<text x="${cx.toFixed(1)}" y="146" font-family="'DejaVu Sans', 'Liberation Sans', Arial, Helvetica, sans-serif" font-size="8.5" font-weight="bold" fill="#374151" text-anchor="middle">${words[0]}</text>\n`;
-          barsSvg += `<text x="${cx.toFixed(1)}" y="157" font-family="'DejaVu Sans', 'Liberation Sans', Arial, Helvetica, sans-serif" font-size="8.5" font-weight="bold" fill="#374151" text-anchor="middle">${words.slice(1).join(' ')}</text>\n`;
+        const lines = wrapLabelLines(cat.name, 7.8, labelMaxW);
+        if (lines.length === 2) {
+          barsSvg += renderTextSvg(lines[0], cx, 144, 7.8, '#374151', 'middle', true) + '\n';
+          barsSvg += renderTextSvg(lines[1], cx, 155, 7.8, '#374151', 'middle', true) + '\n';
         } else {
-          barsSvg += `<text x="${cx.toFixed(1)}" y="148" font-family="'DejaVu Sans', 'Liberation Sans', Arial, Helvetica, sans-serif" font-size="8.5" font-weight="bold" fill="#374151" text-anchor="middle">${cat.name}</text>\n`;
+          barsSvg += renderTextSvg(lines[0], cx, 148, 7.8, '#374151', 'middle', true) + '\n';
         }
       });
 
       const chartSvg = `
-      <svg width="${chartWidth}" height="${chartHeight}" xmlns="http://www.w3.org/2000/svg">
+      <svg width="${chartWidth * 2}" height="${chartHeight * 2}" viewBox="0 0 ${chartWidth} ${chartHeight}" xmlns="http://www.w3.org/2000/svg">
         <rect width="${chartWidth}" height="${chartHeight}" fill="#ffffff" stroke="#D1D5DB" stroke-width="1" rx="4"/>
         <line x1="${plotLeft}" y1="${y100}" x2="${plotRight}" y2="${y100}" stroke="#E5E7EB" stroke-width="1"/>
-        <text x="${plotLeft - 8}" y="${y100 + 4}" font-family="'DejaVu Sans', 'Liberation Sans', Arial, Helvetica, sans-serif" font-size="9" fill="#6B7280" text-anchor="end">100%</text>
-        
+        ${renderTextSvg('100%', plotLeft - 8, y100 + 3.5, 8.5, '#6B7280', 'end', false)}
+
         <line x1="${plotLeft}" y1="${y50}" x2="${plotRight}" y2="${y50}" stroke="#E5E7EB" stroke-width="1"/>
-        <text x="${plotLeft - 8}" y="${y50 + 4}" font-family="'DejaVu Sans', 'Liberation Sans', Arial, Helvetica, sans-serif" font-size="9" fill="#6B7280" text-anchor="end">50%</text>
-        
+        ${renderTextSvg('50%', plotLeft - 8, y50 + 3.5, 8.5, '#6B7280', 'end', false)}
+
         <line x1="${plotLeft}" y1="${y0}" x2="${plotRight}" y2="${y0}" stroke="#9CA3AF" stroke-width="1.5"/>
-        <text x="${plotLeft - 8}" y="${y0 + 4}" font-family="'DejaVu Sans', 'Liberation Sans', Arial, Helvetica, sans-serif" font-size="9" fill="#6B7280" text-anchor="end">0%</text>
-        
+        ${renderTextSvg('0%', plotLeft - 8, y0 + 3.5, 8.5, '#6B7280', 'end', false)}
+
         ${barsSvg}
-        
-        <rect x="130" y="188" width="12" height="12" fill="#93C5FD" rx="1"/>
-        <text x="148" y="198" font-family="'DejaVu Sans', 'Liberation Sans', Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#374151">Margin Sistem</text>
-        
-        <rect x="235" y="188" width="12" height="12" fill="#C2410C" rx="1"/>
-        <text x="253" y="198" font-family="'DejaVu Sans', 'Liberation Sans', Arial, Helvetica, sans-serif" font-size="9.5" font-weight="bold" fill="#374151">Margin Simulasi</text>
+
+        <rect x="118" y="187" width="11" height="11" fill="#93C5FD" rx="1.5"/>
+        ${renderTextSvg('Margin Sistem', 134, 196, 9, '#374151', 'start', true)}
+
+        <rect x="232" y="187" width="11" height="11" fill="#C2410C" rx="1.5"/>
+        ${renderTextSvg('Margin Simulasi', 248, 196, 9, '#374151', 'start', true)}
       </svg>
       `;
 
@@ -20720,7 +20841,7 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
         extension: 'png',
       });
       wsDashboard.addImage(chartImageId, {
-        tl: { col: 5.1, row: catTableStartRow - 1 },
+        tl: { col: 5.15, row: catTableStartRow - 1 },
         ext: { width: 440, height: 215 }
       });
     } catch (chartErr) {
