@@ -329,6 +329,8 @@ export default function POSPage() {
                         posTransferAccountId: compRes.data.posTransferAccountId,
                         posEdcAccountId: compRes.data.posEdcAccountId,
                     });
+                    const cfgTax = Number(compRes.data.globalTaxRate) || 0;
+                    setTaxRate(cfgTax);
                 }
                 if (compRes.data?.name) {
                     setCompanyName(compRes.data.name);
@@ -359,6 +361,10 @@ export default function POSPage() {
                     }
                     if (currentComp?.phone && typeof window !== 'undefined' && !localStorage.getItem('pos_receipt_store_phone')) {
                         setReceiptStorePhone(currentComp.phone);
+                    }
+                    if (currentComp?.globalTaxRate !== undefined) {
+                        const cfgTax = Number(currentComp.globalTaxRate) || 0;
+                        setTaxRate(cfgTax);
                     }
                 } catch (err) {}
             }
@@ -1261,7 +1267,7 @@ export default function POSPage() {
                 saleType,
                 isHoldBill: true,
                 totalAmount: finalTotalAmount,
-                taxAmount: taxRate > 0 ? Math.round(finalTotalAmount * (taxRate / 100)) : 0,
+                taxAmount,
                 taxRate,
                 createdAt: new Date()
             };
@@ -2540,16 +2546,15 @@ export default function POSPage() {
                             )}
 
                             <div className="flex justify-between items-center text-slate-400">
-                                <span className="flex items-center gap-1.5">
-                                    Pajak (11%)
-                                    <button 
-                                        onClick={() => setTaxRate(taxRate === 11 ? 0 : 11)} 
-                                        className={`text-[9px] px-1.5 py-0.5 rounded font-black ${
-                                            taxRate === 11 ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-400'
+                                <span className="flex items-center gap-1.5" title="Diatur melalui Pengaturan Perusahaan">
+                                    Pajak ({taxRate}%)
+                                    <span
+                                        className={`text-[9px] px-1.5 py-0.5 rounded font-black select-none ${
+                                            taxRate > 0 ? 'bg-blue-600/80 text-white' : 'bg-slate-800 text-slate-400'
                                         }`}
                                     >
-                                        {taxRate === 11 ? 'AKTIF' : 'OFF'}
-                                    </button>
+                                        {taxRate > 0 ? 'AKTIF' : 'OFF'}
+                                    </span>
                                 </span>
                                 <span className="font-bold text-white">Rp {taxAmount.toLocaleString('id-ID')}</span>
                             </div>

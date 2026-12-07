@@ -163,8 +163,9 @@ model FinancialAccount {
   company       Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
   incomes       Income[]
   fromTransfers Transfer[] @relation("FromAccount")
-  toTransfers   Transfer[] @relation("ToAccount")
+  toTransfers          Transfer[]            @relation("ToAccount")
   supplierTransactions SupplierTransaction[]
+  customerTransactions CustomerTransaction[]
 }
 
 model IncomeCategory {
@@ -837,8 +838,9 @@ model Customer {
   pointHistory    PointHistory[]
   claimedVouchers CustomerVoucher[]
   addresses       CustomerAddress[]
-  b2bContracts    B2BContract[]
-  company         Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  b2bContracts         B2BContract[]
+  customerTransactions CustomerTransaction[]
+  company              Company               @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
   @@unique([companyId, phone], name: "companyId_phone")
   @@index([email])
@@ -985,6 +987,7 @@ model Sale {
   salesperson           User?        @relation("SaleSalesperson", fields: [salespersonId], references: [id])
   SaleItem              SaleItem[]
   SaleReturn            SaleReturn[]
+  customerTransactions  CustomerTransaction[]
 
   @@index([companyId, date])
   @@index([companyId, branchId])
@@ -1748,4 +1751,28 @@ model B2BContractItem {
   product          Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   @@unique([contractId, productId])
+}
+
+model CustomerTransaction {
+  id                 Int               @id @default(autoincrement())
+  companyId          Int
+  customerId         Int
+  type               String            // 'DEPOSIT', 'DEPOSIT_REFUND', 'DEPOSIT_USED'
+  amount             Float             @default(0)
+  paymentMethod      String?           @default("TRANSFER") // 'CASH', 'TRANSFER', 'POTONG_DEPOSIT'
+  financialAccountId Int?
+  saleId             Int?
+  referenceNumber    String?
+  notes              String?
+  date               DateTime          @default(now()) @db.Timestamp(6)
+  createdById        Int?
+  createdAt          DateTime          @default(now()) @db.Timestamp(6)
+  updatedAt          DateTime          @default(now()) @updatedAt @db.Timestamp(6)
+
+  customer           Customer          @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  financialAccount   FinancialAccount? @relation(fields: [financialAccountId], references: [id])
+  sale               Sale?             @relation(fields: [saleId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, customerId])
+  @@index([companyId, type])
 }

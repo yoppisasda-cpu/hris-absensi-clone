@@ -230,6 +230,24 @@ const runAutoMigration = async () => {
     `ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "includeInPayroll" BOOLEAN NOT NULL DEFAULT true`,
     `ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "transportAllowance" DOUBLE PRECISION NOT NULL DEFAULT 0`,
     `ALTER TABLE "Payroll" ADD COLUMN IF NOT EXISTS "transportAllowance" DOUBLE PRECISION NOT NULL DEFAULT 0`,
+    `CREATE TABLE IF NOT EXISTS "CustomerTransaction" (
+      "id" SERIAL PRIMARY KEY,
+      "companyId" INTEGER NOT NULL,
+      "customerId" INTEGER NOT NULL REFERENCES "Customer"("id") ON DELETE CASCADE,
+      "type" TEXT NOT NULL,
+      "amount" DOUBLE PRECISION NOT NULL DEFAULT 0,
+      "paymentMethod" TEXT DEFAULT 'TRANSFER',
+      "financialAccountId" INTEGER REFERENCES "FinancialAccount"("id"),
+      "saleId" INTEGER REFERENCES "Sale"("id") ON DELETE SET NULL,
+      "referenceNumber" TEXT,
+      "notes" TEXT,
+      "date" TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "createdById" INTEGER,
+      "createdAt" TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE INDEX IF NOT EXISTS "idx_customertransaction_company_customer" ON "CustomerTransaction" ("companyId", "customerId")`,
+    `CREATE INDEX IF NOT EXISTS "idx_customertransaction_company_type" ON "CustomerTransaction" ("companyId", "type")`,
     `ALTER TABLE "Product" ALTER COLUMN "trackStock" SET DEFAULT false`,
     // Performance indexes to prevent Disk IO exhaustion
     `CREATE INDEX IF NOT EXISTS "idx_notification_company_user_created" ON "Notification" ("companyId", "userId", "createdAt" DESC)`,
@@ -13760,7 +13778,26 @@ app.get('/api/finance/reports/balance-sheet', tenantMiddleware, async (req: Requ
     });
     const totalHutangBank = hutangBankIncomes.reduce((sum, i) => sum + i.amount, 0) - hutangBankExpenses.reduce((sum, e) => sum + e.amount, 0);
 
-    const totalLiabilities = totalPendingExpenses + totalTaxLiability + totalHutangCabang + totalHutangBank;
+    // 4d. Liabilities: Uang Muka / Deposit Pelanggan B2B (CustomerTransaction)
+    const allCustomerTxs = await prisma.customerTransaction.findMany({
+      where: { companyId: tenantId },
+      include: { customer: { select: { id: true, name: true } } }
+    });
+    const customerDepositMap = new Map<number, { name: string, amount: number }>();
+    allCustomerTxs.forEach(tx => {
+      const cid = tx.customerId;
+      const cname = tx.customer?.name || 'Customer B2B';
+      const cur = customerDepositMap.get(cid) || { name: cname, amount: 0 };
+      if (tx.type === 'DEPOSIT') cur.amount += tx.amount;
+      else if (tx.type === 'DEPOSIT_REFUND' || tx.type === 'DEPOSIT_USED') cur.amount -= tx.amount;
+      customerDepositMap.set(cid, cur);
+    });
+    const customerDepositDetails = Array.from(customerDepositMap.entries())
+      .filter(([_, v]) => v.amount > 0.01)
+      .map(([id, v]) => ({ customerId: id, customerName: v.name, amount: Math.round(v.amount * 100) / 100 }));
+    const totalCustomerDeposits = customerDepositDetails.reduce((sum, item) => sum + item.amount, 0);
+
+    const totalLiabilities = totalPendingExpenses + totalTaxLiability + totalHutangCabang + totalHutangBank + totalCustomerDeposits;
 
     // 5. Equity: Assets - Liabilities
     const totalEquity = totalAssets - totalLiabilities;
@@ -13906,6 +13943,8 @@ app.get('/api/finance/reports/balance-sheet', tenantMiddleware, async (req: Requ
         taxLiability: totalTaxLiability,
         totalHutangCabang: totalHutangCabang,
         totalHutangBank: totalHutangBank,
+        totalCustomerDeposits: totalCustomerDeposits,
+        customerDepositDetails,
         details: pendingExpenses
       },
       equity: {
@@ -14052,7 +14091,21 @@ app.get('/api/finance/reports/balance-sheet/export', tenantMiddleware, async (re
     });
     const totalHutangBank = hutangBankIncomes.reduce((sum, i) => sum + i.amount, 0) - hutangBankExpenses.reduce((sum, e) => sum + e.amount, 0);
 
-    const totalLiabilities = totalPendingExpenses + totalTaxLiability + totalHutangCabang + totalHutangBank;
+    // 4d. Liabilities: Uang Muka / Deposit Pelanggan B2B
+    const allCustomerTxs = await prisma.customerTransaction.findMany({
+      where: { companyId: tenantId }
+    });
+    const customerDepositMap = new Map<number, number>();
+    allCustomerTxs.forEach(tx => {
+      const cur = customerDepositMap.get(tx.customerId) || 0;
+      if (tx.type === 'DEPOSIT') customerDepositMap.set(tx.customerId, cur + tx.amount);
+      else if (tx.type === 'DEPOSIT_REFUND' || tx.type === 'DEPOSIT_USED') customerDepositMap.set(tx.customerId, cur - tx.amount);
+    });
+    const totalCustomerDeposits = Array.from(customerDepositMap.values())
+      .filter(v => v > 0.01)
+      .reduce((sum, v) => sum + v, 0);
+
+    const totalLiabilities = totalPendingExpenses + totalTaxLiability + totalHutangCabang + totalHutangBank + totalCustomerDeposits;
     const totalEquity = totalAssets - totalLiabilities;
 
     // Equity Splits
@@ -14272,6 +14325,10 @@ app.get('/api/finance/reports/balance-sheet/export', tenantMiddleware, async (re
     }
     if (totalHutangBank !== 0) {
       worksheet.addRow(['Hutang Bank / Pinjaman Luar', '', totalHutangBank]);
+      currentRow++;
+    }
+    if (totalCustomerDeposits > 0) {
+      worksheet.addRow(['Uang Muka / Deposit Pelanggan B2B', '', totalCustomerDeposits]);
       currentRow++;
     }
     worksheet.addRow(['TOTAL KEWAJIBAN', '', totalLiabilities]);
@@ -14679,6 +14736,13 @@ app.get('/api/finance/journal', tenantMiddleware, async (req: Request, res: Resp
       orderBy: { date: 'desc' }
     });
 
+    // 4b. Fetch Customer B2B Transactions (Setoran Deposit, Refund, Potong Tagihan)
+    const customerTransactions = await prisma.customerTransaction.findMany({
+      where: whereClause,
+      include: { customer: true, financialAccount: true, sale: true },
+      orderBy: { date: 'desc' }
+    });
+
     // 5. Build lookup for deposit used per expense
     const allDepositUsed = await prisma.supplierTransaction.findMany({
       where: { companyId: tenantId, type: 'DEPOSIT_USED' }
@@ -14962,6 +15026,76 @@ app.get('/api/finance/journal', tenantMiddleware, async (req: Request, res: Resp
       }
     });
 
+    // Map Customer B2B Transactions to Journal Lines (Setoran Deposit, Refund, Potong Tagihan)
+    customerTransactions.forEach(ct => {
+      const entryId = `CTX-${ct.id.toString().padStart(6, '0')}`;
+      const custName = ct.customer?.name || 'Customer B2B';
+      const cashAcc = ct.financialAccount?.name || 'Kas/Bank';
+
+      if (ct.type === 'DEPOSIT') {
+        // Customer setor deposit: Debit Kas/Bank, Kredit Uang Muka Pelanggan B2B (Liabilitas)
+        journalEntries.push({
+          id: `${entryId}-D`,
+          date: ct.date,
+          ref: entryId,
+          description: `Setoran Deposit Customer B2B: ${custName}${ct.notes ? ` (${ct.notes})` : ''}`,
+          accountName: cashAcc,
+          debit: ct.amount,
+          credit: 0
+        });
+        journalEntries.push({
+          id: `${entryId}-C`,
+          date: ct.date,
+          ref: entryId,
+          description: '',
+          accountName: 'Uang Muka / Deposit Pelanggan B2B',
+          debit: 0,
+          credit: ct.amount
+        });
+      } else if (ct.type === 'DEPOSIT_REFUND') {
+        // Refund deposit ke customer: Debit Uang Muka Pelanggan B2B, Kredit Kas/Bank
+        journalEntries.push({
+          id: `${entryId}-D`,
+          date: ct.date,
+          ref: entryId,
+          description: `Pengembalian/Refund Deposit ke ${custName}${ct.notes ? ` (${ct.notes})` : ''}`,
+          accountName: 'Uang Muka / Deposit Pelanggan B2B',
+          debit: ct.amount,
+          credit: 0
+        });
+        journalEntries.push({
+          id: `${entryId}-C`,
+          date: ct.date,
+          ref: entryId,
+          description: '',
+          accountName: cashAcc,
+          debit: 0,
+          credit: ct.amount
+        });
+      } else if (ct.type === 'DEPOSIT_USED') {
+        // Potong deposit untuk bayar invoice/piutang: Debit Uang Muka Pelanggan B2B, Kredit Piutang Usaha
+        const invLabel = ct.sale?.invoiceNumber || ct.referenceNumber || 'Tagihan';
+        journalEntries.push({
+          id: `${entryId}-D`,
+          date: ct.date,
+          ref: entryId,
+          description: `Pemotongan Deposit ${custName} untuk ${invLabel}${ct.notes ? ` (${ct.notes})` : ''}`,
+          accountName: 'Uang Muka / Deposit Pelanggan B2B',
+          debit: ct.amount,
+          credit: 0
+        });
+        journalEntries.push({
+          id: `${entryId}-C`,
+          date: ct.date,
+          ref: entryId,
+          description: '',
+          accountName: 'Piutang Usaha (Accounts Receivable)',
+          debit: 0,
+          credit: ct.amount
+        });
+      }
+    });
+
     // Map Transfers to Journal Lines
     transfers.forEach(trsf => {
       const entryId = `TRSF-${trsf.id.toString().padStart(6, '0')}`;
@@ -15039,6 +15173,12 @@ app.get('/api/finance/journal/export', tenantMiddleware, async (req: Request, re
         type: { not: 'DEPOSIT_USED' }
       },
       include: { supplier: true, financialAccount: true, purchaseOrder: true },
+      orderBy: { date: 'asc' }
+    });
+
+    const customerTransactions = await prisma.customerTransaction.findMany({
+      where: whereClause,
+      include: { customer: true, financialAccount: true, sale: true },
       orderBy: { date: 'asc' }
     });
 
@@ -15128,6 +15268,24 @@ app.get('/api/finance/journal/export', tenantMiddleware, async (req: Request, re
         const debitAcc = st.paymentMethod === 'POTONG_PO' ? 'Hutang Usaha (Accounts Payable)' : cashAcc;
         journalEntries.push({ date: st.date, ref: entryId, account: debitAcc, debit: st.amount, credit: 0, description: `Penerimaan Angsuran Pinjaman dari ${suppName}${st.notes ? ` (${st.notes})` : ''}` });
         journalEntries.push({ date: st.date, ref: entryId, account: 'Piutang Pinjaman Supplier', debit: 0, credit: st.amount, description: '' });
+      }
+    });
+
+    customerTransactions.forEach(ct => {
+      const entryId = `CTX-${ct.id.toString().padStart(6, '0')}`;
+      const custName = ct.customer?.name || 'Customer B2B';
+      const cashAcc = ct.financialAccount?.name || 'Kas/Bank';
+
+      if (ct.type === 'DEPOSIT') {
+        journalEntries.push({ date: ct.date, ref: entryId, account: cashAcc, debit: ct.amount, credit: 0, description: `Setoran Deposit Customer B2B: ${custName}${ct.notes ? ` (${ct.notes})` : ''}` });
+        journalEntries.push({ date: ct.date, ref: entryId, account: 'Uang Muka / Deposit Pelanggan B2B', debit: 0, credit: ct.amount, description: '' });
+      } else if (ct.type === 'DEPOSIT_REFUND') {
+        journalEntries.push({ date: ct.date, ref: entryId, account: 'Uang Muka / Deposit Pelanggan B2B', debit: ct.amount, credit: 0, description: `Pengembalian/Refund Deposit ke ${custName}${ct.notes ? ` (${ct.notes})` : ''}` });
+        journalEntries.push({ date: ct.date, ref: entryId, account: cashAcc, debit: 0, credit: ct.amount, description: '' });
+      } else if (ct.type === 'DEPOSIT_USED') {
+        const invLabel = ct.sale?.invoiceNumber || ct.referenceNumber || 'Tagihan';
+        journalEntries.push({ date: ct.date, ref: entryId, account: 'Uang Muka / Deposit Pelanggan B2B', debit: ct.amount, credit: 0, description: `Pemotongan Deposit ${custName} untuk ${invLabel}${ct.notes ? ` (${ct.notes})` : ''}` });
+        journalEntries.push({ date: ct.date, ref: entryId, account: 'Piutang Usaha (Accounts Receivable)', debit: 0, credit: ct.amount, description: '' });
       }
     });
     transfers.forEach(trsf => {
@@ -15386,9 +15544,19 @@ app.get('/api/finance/reports/receivable', tenantMiddleware, async (req: Request
     const tenantId = Number((req as any).tenantId);
 
     const receivables = await prisma.$queryRawUnsafe(`
-      SELECT s.*, c."name" as "customerName"
+      SELECT s.*, c."name" as "customerName",
+        GREATEST(0, COALESCE(dep."depositBalance", 0)) as "customerDepositBalance"
       FROM "Sale" s
       LEFT JOIN "Customer" c ON s."customerId" = c.id
+      LEFT JOIN (
+        SELECT "customerId",
+          SUM(CASE WHEN "type" = 'DEPOSIT' THEN "amount"
+                   WHEN "type" IN ('DEPOSIT_REFUND', 'DEPOSIT_USED') THEN -"amount"
+                   ELSE 0 END) as "depositBalance"
+        FROM "CustomerTransaction"
+        WHERE "companyId" = $1
+        GROUP BY "customerId"
+      ) dep ON dep."customerId" = s."customerId"
       WHERE s."companyId" = $1 AND s."status" NOT IN ('PAID', 'CANCELLED', 'RETURNED', 'VOID')
       ORDER BY s."isTukarFaktur" ASC, s."date" ASC
     `, tenantId);
@@ -15427,35 +15595,86 @@ app.patch('/api/finance/sales/:id/tukar-faktur', tenantMiddleware, async (req: R
   }
 });
 
-// F16.4. Lunasi Piutang (Mark Sale as PAID / PARTIALLY_PAID)
+// F16.4. Lunasi Piutang (Mark Sale as PAID / PARTIALLY_PAID, mendukung Potong Deposit Customer B2B)
 app.patch('/api/finance/sales/:id/pay', tenantMiddleware, async (req: Request, res: Response) => {
   try {
     const tenantId = Number((req as any).tenantId);
     const id = parseInt(req.params.id as string);
-    const { accountId, paymentDate, paymentAmount } = req.body;
-
-    if (!accountId) return res.status(400).json({ error: 'Pilih akun pembayaran (Kas/Bank).' });
+    const rawUserId = (req as any).userId;
+    const userId = (rawUserId && !isNaN(Number(rawUserId)) && Number(rawUserId) > 0) ? Number(rawUserId) : null;
+    const { accountId, paymentDate, paymentAmount, depositDeduction } = req.body;
 
     const result = await prisma.$transaction(async (tx) => {
       // 1. Get Sale using Prisma
-      const sale = await (tx as any).sale.findFirst({
+      const sale = await tx.sale.findFirst({
         where: { id, companyId: tenantId }
       });
 
       if (!sale) throw new Error('Penjualan tidak ditemukan.');
-      if (sale.status === 'PAID') throw new Error('Penjualan sudah lunas.');
+      if (['PAID', 'CANCELLED', 'RETURNED', 'VOID'].includes(sale.status)) {
+        throw new Error('Penjualan sudah lunas atau dibatalkan.');
+      }
+
+      const customerRec = sale.customerId
+        ? await tx.customer.findUnique({ where: { id: sale.customerId }, select: { id: true, name: true } })
+        : null;
 
       const remainingBalance = parseFloat((sale.totalAmount - (sale.paidAmount || 0)).toFixed(2));
       const amountToPay = paymentAmount !== undefined
         ? Math.min(parseFloat(paymentAmount.toString()), remainingBalance)
         : remainingBalance;
 
-      if (amountToPay <= 0) throw new Error('Nominal pembayaran tidak valid.');
+      if (isNaN(amountToPay) || amountToPay <= 0) throw new Error('Nominal pembayaran tidak valid.');
+
+      const rawDepositDeduct = depositDeduction ? parseFloat(depositDeduction.toString()) : 0;
+      const depositDeduct = (!isNaN(rawDepositDeduct) && rawDepositDeduct > 0)
+        ? Math.min(rawDepositDeduct, amountToPay)
+        : 0;
+      const cashPay = Math.max(0, parseFloat((amountToPay - depositDeduct).toFixed(2)));
+
+      if (cashPay > 0 && !accountId) {
+        throw new Error('Pilih akun pembayaran (Kas/Bank) untuk sisa pembayaran tunai/transfer.');
+      }
 
       const dateVal = paymentDate ? new Date(paymentDate) : new Date();
-      const newPaidAmount = (sale.paidAmount || 0) + amountToPay;
+      const newPaidAmount = parseFloat(((sale.paidAmount || 0) + amountToPay).toFixed(2));
       const isFullyPaid = newPaidAmount >= sale.totalAmount - 0.01; // handle floating precision
       const newStatus = isFullyPaid ? 'PAID' : 'PARTIALLY_PAID';
+
+      // 1b. Handle Potong Deposit Customer (jika ada)
+      if (depositDeduct > 0) {
+        if (!sale.customerId) {
+          throw new Error('Penjualan ini tidak terhubung dengan data Customer sehingga tidak dapat memotong deposit.');
+        }
+
+        const custTxs = await tx.customerTransaction.findMany({
+          where: { companyId: tenantId, customerId: sale.customerId },
+          select: { type: true, amount: true }
+        });
+        let availableDeposit = 0;
+        for (const ctx of custTxs) {
+          if (ctx.type === 'DEPOSIT') availableDeposit += ctx.amount;
+          else if (ctx.type === 'DEPOSIT_REFUND' || ctx.type === 'DEPOSIT_USED') availableDeposit -= ctx.amount;
+        }
+        if (depositDeduct > availableDeposit + 0.01) {
+          throw new Error(`Saldo deposit customer tidak mencukupi (Tersedia: Rp ${Math.max(0, availableDeposit).toLocaleString('id-ID')}).`);
+        }
+
+        await tx.customerTransaction.create({
+          data: {
+            companyId: tenantId,
+            customerId: sale.customerId,
+            type: 'DEPOSIT_USED',
+            amount: depositDeduct,
+            paymentMethod: 'POTONG_DEPOSIT',
+            saleId: sale.id,
+            referenceNumber: sale.invoiceNumber,
+            notes: `Potong deposit untuk ${isFullyPaid ? 'pelunasan' : 'cicilan'} piutang Inv ${sale.invoiceNumber}`,
+            date: dateVal,
+            createdById: userId
+          }
+        });
+      }
 
       // 2. Update Status and paidAmount using Prisma
       await (tx as any).sale.update({
@@ -15463,46 +15682,56 @@ app.patch('/api/finance/sales/:id/pay', tenantMiddleware, async (req: Request, r
         data: {
           status: newStatus,
           paidAmount: newPaidAmount,
-          accountId: parseInt(accountId),
+          ...(accountId ? { accountId: parseInt(accountId) } : {}),
           updatedAt: new Date()
         }
       });
 
-      // 3. Finance Integration (Create Income)
-      let category: any = await tx.incomeCategory.findFirst({
-        where: { companyId: tenantId, name: 'Penjualan Produk' }
-      });
+      // 3. Finance Integration (Create Income & Update Kas/Bank HANYA untuk porsi cashPay > 0)
+      if (cashPay > 0) {
+        const targetAccount = await tx.financialAccount.findFirst({
+          where: { id: parseInt(accountId), companyId: tenantId }
+        });
+        if (!targetAccount) throw new Error('Akun Kas/Bank tidak ditemukan untuk perusahaan ini.');
 
-      if (!category) {
-        const catResult: any[] = await tx.$queryRawUnsafe(`
-          INSERT INTO "IncomeCategory" ("companyId", "name", "updatedAt")
-          VALUES ($1, 'Penjualan Produk', NOW())
-          RETURNING id
-        `, tenantId);
-        category = { id: catResult[0].id };
-      }
+        let category: any = await tx.incomeCategory.findFirst({
+          where: { companyId: tenantId, name: 'Penjualan Produk' }
+        });
 
-      const desc = isFullyPaid
-        ? `Pelunasan Piutang Inv ${sale.invoiceNumber}`
-        : `Cicilan Piutang Inv ${sale.invoiceNumber}`;
-
-      await tx.income.create({
-        data: {
-          companyId: tenantId,
-          accountId: parseInt(accountId),
-          categoryId: category.id,
-          amount: amountToPay,
-          date: dateVal,
-          description: desc,
-          receivedFrom: 'Customer'
+        if (!category) {
+          const catResult: any[] = await tx.$queryRawUnsafe(`
+            INSERT INTO "IncomeCategory" ("companyId", "name", "updatedAt")
+            VALUES ($1, 'Penjualan Produk', NOW())
+            RETURNING id
+          `, tenantId);
+          category = { id: catResult[0].id };
         }
-      });
 
-      // 4. Update Financial Account Balance
-      await tx.financialAccount.update({
-        where: { id: parseInt(accountId) },
-        data: { balance: { increment: amountToPay } }
-      });
+        const baseDesc = isFullyPaid
+          ? `Pelunasan Piutang Inv ${sale.invoiceNumber}`
+          : `Cicilan Piutang Inv ${sale.invoiceNumber}`;
+        const desc = depositDeduct > 0
+          ? `${baseDesc} (Sebagian Rp ${depositDeduct.toLocaleString('id-ID')} via Potong Deposit)`
+          : baseDesc;
+
+        await tx.income.create({
+          data: {
+            companyId: tenantId,
+            accountId: parseInt(accountId),
+            categoryId: category.id,
+            amount: cashPay,
+            date: dateVal,
+            description: desc,
+            receivedFrom: customerRec?.name || 'Customer'
+          }
+        });
+
+        // 4. Update Financial Account Balance
+        await tx.financialAccount.update({
+          where: { id: parseInt(accountId) },
+          data: { balance: { increment: cashPay } }
+        });
+      }
 
       // --- RESTORE B2B CONTRACT CREDIT ---
       if (sale.customerId) {
@@ -15514,19 +15743,35 @@ app.patch('/api/finance/sales/:id/pay', tenantMiddleware, async (req: Request, r
             startDate: { lte: dateVal },
             endDate: { gte: dateVal }
           }
+        }) || await (tx as any).b2BContract.findFirst({
+          where: {
+            companyId: tenantId,
+            customerId: sale.customerId,
+            status: 'ACTIVE'
+          },
+          orderBy: { endDate: 'desc' }
         });
 
         if (activeContract) {
+          const nextUsedCredit = Math.max(0, (activeContract.usedCredit || 0) - amountToPay);
           await (tx as any).b2BContract.update({
             where: { id: activeContract.id },
-            data: { usedCredit: { decrement: amountToPay } }
+            data: { usedCredit: nextUsedCredit }
           });
         }
       }
       // ---------------------------------
 
-      return { id, status: newStatus, paidAmount: newPaidAmount, invoiceNumber: sale.invoiceNumber, amountPaidThisTime: amountToPay };
-    });
+      return {
+        id,
+        status: newStatus,
+        paidAmount: newPaidAmount,
+        invoiceNumber: sale.invoiceNumber,
+        amountPaidThisTime: amountToPay,
+        depositDeducted: depositDeduct,
+        cashPaid: cashPay
+      };
+    }, { timeout: 30000 });
 
     res.json({ message: result.status === 'PAID' ? 'Piutang berhasil dilunasi.' : 'Cicilan piutang berhasil dicatat.', result });
   } catch (error: any) {
@@ -18160,6 +18405,9 @@ app.post('/api/suppliers/:id/transactions', tenantMiddleware, async (req: Reques
     }
 
     const txDate = date ? new Date(date) : new Date();
+    if (await isPeriodClosed(tenantId, txDate)) {
+      return res.status(403).json({ error: 'Periode buku sudah ditutup. Tidak dapat mencatat transaksi pada tanggal ini.' });
+    }
 
     const result = await prisma.$transaction(async (tx) => {
       const supplier = await tx.supplier.findFirst({
@@ -19167,6 +19415,11 @@ app.delete('/api/sales/:id', tenantMiddleware, async (req: Request, res: Respons
         }
       }
       await tx.income.deleteMany({ where: { companyId: tenantId, description: { contains: sale.invoiceNumber } } });
+
+      // 1b. Kembalikan saldo deposit customer B2B jika invoice pernah dibayar via Potong Deposit
+      await tx.customerTransaction.deleteMany({
+        where: { companyId: tenantId, saleId, type: 'DEPOSIT_USED' }
+      });
 
       // 2. Hapus Riwayat Poin (Jika ada poin yang digunakan atau didapat dari pesanan ini)
       // (Untuk penyederhanaan, kita abaikan pengembalian poin ke user, hanya menghapus record transaksinya agar database tidak kotor)
@@ -24904,7 +25157,47 @@ app.get('/api/b2b-contracts', tenantMiddleware, async (req: Request, res: Respon
       include: { customer: true, items: { include: { product: true } } },
       orderBy: { createdAt: 'desc' }
     });
-    res.json(contracts);
+
+    const customerIds = Array.from(new Set(contracts.map(c => c.customerId).filter(Boolean)));
+    const depositMap = new Map<number, number>();
+    const receivableMap = new Map<number, number>();
+
+    if (customerIds.length > 0) {
+      const [custTxs, unpaidSales] = await Promise.all([
+        prisma.customerTransaction.findMany({
+          where: { companyId: tenantId, customerId: { in: customerIds } },
+          select: { customerId: true, type: true, amount: true }
+        }),
+        prisma.sale.findMany({
+          where: {
+            companyId: tenantId,
+            customerId: { in: customerIds },
+            status: { notIn: ['PAID', 'CANCELLED', 'RETURNED', 'VOID'] }
+          },
+          select: { customerId: true, totalAmount: true, paidAmount: true }
+        })
+      ]);
+
+      for (const tx of custTxs) {
+        const cur = depositMap.get(tx.customerId) || 0;
+        if (tx.type === 'DEPOSIT') depositMap.set(tx.customerId, cur + tx.amount);
+        else if (tx.type === 'DEPOSIT_REFUND' || tx.type === 'DEPOSIT_USED') depositMap.set(tx.customerId, cur - tx.amount);
+      }
+
+      for (const s of unpaidSales) {
+        if (!s.customerId) continue;
+        const sisa = Math.max(0, (s.totalAmount || 0) - (s.paidAmount || 0));
+        receivableMap.set(s.customerId, (receivableMap.get(s.customerId) || 0) + sisa);
+      }
+    }
+
+    const enriched = contracts.map(c => ({
+      ...c,
+      customerDepositBalance: Math.max(0, Math.round((depositMap.get(c.customerId) || 0) * 100) / 100),
+      customerReceivableBalance: Math.max(0, Math.round((receivableMap.get(c.customerId) || 0) * 100) / 100)
+    }));
+
+    res.json(enriched);
   } catch (error: any) {
     res.status(500).json({ error: 'Gagal mengambil data kontrak B2B: ' + error.message });
   }
@@ -25085,6 +25378,445 @@ app.delete('/api/b2b-contracts/:id', tenantMiddleware, async (req: Request, res:
     res.json({ message: 'Kontrak B2B berhasil dihapus' });
   } catch (error: any) {
     res.status(500).json({ error: 'Gagal menghapus kontrak B2B: ' + error.message });
+  }
+});
+
+// ==========================================
+// 💼 CUSTOMER B2B FINANCIAL BOOK APIs (Buku Financial Customer B2B)
+// ==========================================
+
+// CB1. Get Customer B2B Financials & Transaction History (Gabungan per Customer)
+app.get('/api/customers/:id/financials', tenantMiddleware, async (req: Request, res: Response) => {
+  try {
+    const tenantId = Number((req as any).tenantId);
+    const customerId = parseInt(req.params.id as string);
+    if (isNaN(customerId)) return res.status(400).json({ error: 'ID customer tidak valid' });
+
+    const customer = await prisma.customer.findFirst({
+      where: { id: customerId, companyId: tenantId }
+    });
+    if (!customer) return res.status(404).json({ error: 'Customer tidak ditemukan' });
+
+    const [transactions, unpaidSales, contracts, accounts] = await Promise.all([
+      prisma.customerTransaction.findMany({
+        where: { companyId: tenantId, customerId },
+        orderBy: [{ date: 'desc' }, { id: 'desc' }],
+        include: {
+          financialAccount: { select: { id: true, name: true, type: true } },
+          sale: { select: { id: true, invoiceNumber: true, totalAmount: true, paidAmount: true, status: true } }
+        }
+      }),
+      prisma.sale.findMany({
+        where: {
+          companyId: tenantId,
+          customerId,
+          status: { notIn: ['PAID', 'CANCELLED', 'RETURNED', 'VOID'] }
+        },
+        orderBy: [{ dueDate: 'asc' }, { date: 'asc' }],
+        select: {
+          id: true,
+          invoiceNumber: true,
+          poNumber: true,
+          totalAmount: true,
+          paidAmount: true,
+          status: true,
+          date: true,
+          dueDate: true,
+          notes: true
+        }
+      }),
+      prisma.b2BContract.findMany({
+        where: { companyId: tenantId, customerId },
+        orderBy: { endDate: 'desc' },
+        select: {
+          id: true,
+          contractNumber: true,
+          title: true,
+          status: true,
+          startDate: true,
+          endDate: true,
+          creditLimit: true,
+          usedCredit: true
+        }
+      }),
+      prisma.financialAccount.findMany({
+        where: { companyId: tenantId },
+        select: { id: true, name: true, balance: true, bankName: true, accountNumber: true }
+      })
+    ]);
+
+    let depositBalance = 0;
+    for (const tx of transactions) {
+      if (tx.type === 'DEPOSIT') depositBalance += tx.amount;
+      else if (tx.type === 'DEPOSIT_REFUND' || tx.type === 'DEPOSIT_USED') depositBalance -= tx.amount;
+    }
+
+    const receivableBalance = unpaidSales.reduce(
+      (sum, s) => sum + Math.max(0, (s.totalAmount || 0) - (s.paidAmount || 0)),
+      0
+    );
+
+    const activeContracts = contracts.filter(c => c.status === 'ACTIVE');
+    const hasUnlimitedCredit = activeContracts.some(c => !c.creditLimit || c.creditLimit <= 0);
+    const totalCreditLimit = activeContracts.reduce((sum, c) => sum + (c.creditLimit || 0), 0);
+    const totalUsedCredit = activeContracts.reduce((sum, c) => sum + (c.usedCredit || 0), 0);
+
+    res.json({
+      customer,
+      contracts,
+      totalCreditLimit,
+      totalUsedCredit,
+      hasUnlimitedCredit,
+      depositBalance: Math.max(0, Math.round(depositBalance * 100) / 100),
+      receivableBalance: Math.max(0, Math.round(receivableBalance * 100) / 100),
+      transactions,
+      unpaidSales,
+      accounts
+    });
+  } catch (error: any) {
+    console.error('GET CUSTOMER FINANCIALS ERROR:', error);
+    res.status(500).json({ error: 'Gagal mengambil data finansial customer: ' + error.message });
+  }
+});
+
+// CB2. Export Customer B2B Financials to Excel
+app.get('/api/customers/:id/financials/export', tenantMiddleware, async (req: Request, res: Response) => {
+  try {
+    const tenantId = Number((req as any).tenantId);
+    const customerId = parseInt(req.params.id as string);
+    if (isNaN(customerId)) return res.status(400).json({ error: 'ID customer tidak valid' });
+    const ExcelJS = require('exceljs');
+
+    const customer = await prisma.customer.findFirst({
+      where: { id: customerId, companyId: tenantId }
+    });
+    if (!customer) return res.status(404).json({ error: 'Customer tidak ditemukan' });
+
+    const [transactions, unpaidSales, contracts] = await Promise.all([
+      prisma.customerTransaction.findMany({
+        where: { companyId: tenantId, customerId },
+        orderBy: [{ date: 'desc' }, { id: 'desc' }],
+        include: {
+          financialAccount: { select: { id: true, name: true, type: true } },
+          sale: { select: { id: true, invoiceNumber: true, totalAmount: true } }
+        }
+      }),
+      prisma.sale.findMany({
+        where: {
+          companyId: tenantId,
+          customerId,
+          status: { notIn: ['PAID', 'CANCELLED', 'RETURNED', 'VOID'] }
+        },
+        orderBy: [{ dueDate: 'asc' }, { date: 'asc' }],
+        select: { id: true, invoiceNumber: true, poNumber: true, totalAmount: true, paidAmount: true, status: true, date: true, dueDate: true }
+      }),
+      prisma.b2BContract.findMany({
+        where: { companyId: tenantId, customerId, status: 'ACTIVE' },
+        select: { contractNumber: true, creditLimit: true, usedCredit: true }
+      })
+    ]);
+
+    let depositBalance = 0;
+    for (const tx of transactions) {
+      if (tx.type === 'DEPOSIT') depositBalance += tx.amount;
+      else if (tx.type === 'DEPOSIT_REFUND' || tx.type === 'DEPOSIT_USED') depositBalance -= tx.amount;
+    }
+    const receivableBalance = unpaidSales.reduce(
+      (sum, s) => sum + Math.max(0, (s.totalAmount || 0) - (s.paidAmount || 0)),
+      0
+    );
+    const totalCreditLimit = contracts.reduce((sum, c) => sum + (c.creditLimit || 0), 0);
+    const totalUsedCredit = contracts.reduce((sum, c) => sum + (c.usedCredit || 0), 0);
+    const hasUnlimitedCredit = contracts.some(c => !c.creditLimit || c.creditLimit <= 0);
+
+    const workbook = new ExcelJS.Workbook();
+
+    // SHEET 1: RINGKASAN & RIWAYAT MUTASI
+    const wsMutasi = workbook.addWorksheet('Buku Finansial & Mutasi');
+
+    wsMutasi.mergeCells('A1:F1');
+    wsMutasi.getCell('A1').value = `BUKU FINANSIAL CUSTOMER B2B: ${customer.name.toUpperCase()}`;
+    wsMutasi.getCell('A1').font = { bold: true, size: 14 };
+    wsMutasi.getCell('A1').alignment = { horizontal: 'center' };
+
+    wsMutasi.mergeCells('A2:F2');
+    const contractNums = contracts.map(c => c.contractNumber).join(', ') || '-';
+    wsMutasi.getCell('A2').value = `Telepon: ${customer.phone || '-'} | Kontrak Aktif: ${contractNums} | Dicetak: ${new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}`;
+    wsMutasi.getCell('A2').font = { italic: true, size: 10 };
+    wsMutasi.getCell('A2').alignment = { horizontal: 'center' };
+
+    wsMutasi.getCell('A4').value = 'RINGKASAN SALDO FINANSIAL CUSTOMER B2B';
+    wsMutasi.getCell('A4').font = { bold: true };
+
+    const r5 = wsMutasi.addRow(['Saldo Deposit / Uang Muka Customer', '', Math.max(0, depositBalance)]);
+    const r6 = wsMutasi.addRow(['Piutang Tagihan Tempo (Belum Lunas)', '', Math.max(0, receivableBalance)]);
+    const r7 = wsMutasi.addRow([
+      hasUnlimitedCredit ? 'Kredit Terpakai Kontrak (Plafon Unlimited)' : `Kredit Terpakai / Plafon (Rp ${totalCreditLimit.toLocaleString('id-ID')})`,
+      '',
+      Math.max(0, totalUsedCredit)
+    ]);
+
+    [r5, r6, r7].forEach(r => {
+      r.font = { bold: true };
+      r.getCell(3).numFmt = '#,##0';
+    });
+
+    wsMutasi.addRow([]);
+
+    const mutasiTitleRow = wsMutasi.addRow(['RIWAYAT MUTASI DEPOSIT & POTONG TAGIHAN']);
+    mutasiTitleRow.font = { bold: true };
+
+    const headerRow = wsMutasi.addRow(['Tanggal', 'Jenis Transaksi', 'Nominal (Rp)', 'Metode & Rekening', 'Referensi / Invoice', 'Keterangan']);
+    headerRow.font = { bold: true };
+    headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0E0E0' } };
+
+    const typeLabels: Record<string, string> = {
+      DEPOSIT: 'TERIMA DEPOSIT CUSTOMER',
+      DEPOSIT_REFUND: 'REFUND / PENGEMBALIAN DEPOSIT',
+      DEPOSIT_USED: 'POTONG DEPOSIT KE TAGIHAN'
+    };
+
+    transactions.forEach(tx => {
+      const row = wsMutasi.addRow([
+        new Date(tx.date).toLocaleDateString('id-ID'),
+        typeLabels[tx.type] || tx.type,
+        tx.amount,
+        tx.paymentMethod === 'POTONG_DEPOSIT' ? 'Potong Deposit Customer' : (tx.financialAccount?.name || tx.paymentMethod || '-'),
+        tx.sale?.invoiceNumber || tx.referenceNumber || '-',
+        tx.notes || '-'
+      ]);
+      row.getCell(3).numFmt = '#,##0';
+    });
+
+    wsMutasi.columns = [
+      { width: 16 },
+      { width: 32 },
+      { width: 18 },
+      { width: 26 },
+      { width: 24 },
+      { width: 42 }
+    ];
+
+    // SHEET 2: TAGIHAN PIUTANG B2B
+    const wsTagihan = workbook.addWorksheet('Tagihan Piutang B2B');
+
+    wsTagihan.mergeCells('A1:G1');
+    wsTagihan.getCell('A1').value = `TAGIHAN PIUTANG BELUM LUNAS - ${customer.name.toUpperCase()}`;
+    wsTagihan.getCell('A1').font = { bold: true, size: 14 };
+    wsTagihan.getCell('A1').alignment = { horizontal: 'center' };
+
+    wsTagihan.addRow([]);
+
+    const tagihanHeader = wsTagihan.addRow(['No. Invoice', 'No. PO', 'Tanggal', 'Jatuh Tempo', 'Total Tagihan', 'Sudah Dibayar', 'Sisa Piutang']);
+    tagihanHeader.font = { bold: true };
+    tagihanHeader.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0E0E0' } };
+
+    unpaidSales.forEach(s => {
+      const paid = s.paidAmount || 0;
+      const sisa = Math.max(0, (s.totalAmount || 0) - paid);
+      const row = wsTagihan.addRow([
+        s.invoiceNumber,
+        s.poNumber || '-',
+        s.date ? new Date(s.date).toLocaleDateString('id-ID') : '-',
+        s.dueDate ? new Date(s.dueDate).toLocaleDateString('id-ID') : '-',
+        s.totalAmount,
+        paid,
+        sisa
+      ]);
+      row.getCell(5).numFmt = '#,##0';
+      row.getCell(6).numFmt = '#,##0';
+      row.getCell(7).numFmt = '#,##0';
+    });
+
+    wsTagihan.columns = [
+      { width: 22 },
+      { width: 20 },
+      { width: 15 },
+      { width: 15 },
+      { width: 18 },
+      { width: 18 },
+      { width: 18 }
+    ];
+
+    const safeCustomerName = customer.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const fileName = `Buku_Finansial_B2B_${safeCustomerName}_${new Date().toISOString().split('T')[0]}.xlsx`;
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    res.send(buffer);
+  } catch (error: any) {
+    console.error('EXPORT CUSTOMER FINANCIALS ERROR:', error);
+    res.status(500).json({ error: 'Gagal mengekspor buku finansial customer: ' + error.message });
+  }
+});
+
+// CB3. Create Customer B2B Transaction (DEPOSIT, DEPOSIT_REFUND, DEPOSIT_USED)
+app.post('/api/customers/:id/transactions', tenantMiddleware, async (req: Request, res: Response) => {
+  try {
+    const tenantId = Number((req as any).tenantId);
+    const customerId = parseInt(req.params.id as string);
+    if (isNaN(customerId)) return res.status(400).json({ error: 'ID customer tidak valid' });
+
+    const rawUserId = (req as any).userId;
+    const userId = (rawUserId && !isNaN(Number(rawUserId)) && Number(rawUserId) > 0) ? Number(rawUserId) : null;
+    const { type, amount, paymentMethod, financialAccountId, saleId, referenceNumber, notes, date } = req.body;
+
+    const numAmount = Number(amount);
+    if (isNaN(numAmount) || numAmount <= 0) {
+      return res.status(400).json({ error: 'Nominal transaksi harus lebih dari 0' });
+    }
+
+    const validTypes = ['DEPOSIT', 'DEPOSIT_REFUND', 'DEPOSIT_USED'];
+    if (!validTypes.includes(type)) {
+      return res.status(400).json({ error: 'Tipe transaksi tidak valid (gunakan DEPOSIT, DEPOSIT_REFUND, atau DEPOSIT_USED)' });
+    }
+
+    const txDate = date ? new Date(date) : new Date();
+    if (await isPeriodClosed(tenantId, txDate)) {
+      return res.status(403).json({ error: 'Periode buku sudah ditutup. Tidak dapat mencatat transaksi pada tanggal ini.' });
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      const customer = await tx.customer.findFirst({
+        where: { id: customerId, companyId: tenantId }
+      });
+      if (!customer) throw new Error('Customer tidak ditemukan');
+
+      // Hitung saldo deposit tersedia untuk validasi refund / potong tagihan
+      const existingTxs = await tx.customerTransaction.findMany({
+        where: { companyId: tenantId, customerId },
+        select: { type: true, amount: true }
+      });
+      let availableDeposit = 0;
+      for (const etx of existingTxs) {
+        if (etx.type === 'DEPOSIT') availableDeposit += etx.amount;
+        else if (etx.type === 'DEPOSIT_REFUND' || etx.type === 'DEPOSIT_USED') availableDeposit -= etx.amount;
+      }
+
+      let resolvedPaymentMethod = paymentMethod || 'TRANSFER';
+      let resolvedAccountId: number | null = null;
+      let resolvedSaleId: number | null = null;
+      let resolvedRef = referenceNumber || null;
+      let resolvedNotes = notes || null;
+
+      if (type === 'DEPOSIT') {
+        if (!financialAccountId) throw new Error('Pilih akun Kas/Bank penerima setoran deposit.');
+        const acc = await tx.financialAccount.findFirst({
+          where: { id: Number(financialAccountId), companyId: tenantId }
+        });
+        if (!acc) throw new Error('Akun kas/bank tidak ditemukan.');
+
+        // Customer setor deposit -> Kas/Bank kita bertambah
+        await tx.financialAccount.update({
+          where: { id: acc.id },
+          data: { balance: { increment: numAmount } }
+        });
+        resolvedAccountId = acc.id;
+      } else if (type === 'DEPOSIT_REFUND') {
+        if (!financialAccountId) throw new Error('Pilih akun Kas/Bank sumber pengembalian (refund) deposit.');
+        if (numAmount > availableDeposit + 0.01) {
+          throw new Error(`Nominal refund melebihi saldo deposit tersedia (Rp ${Math.max(0, availableDeposit).toLocaleString('id-ID')}).`);
+        }
+        const acc = await tx.financialAccount.findFirst({
+          where: { id: Number(financialAccountId), companyId: tenantId }
+        });
+        if (!acc) throw new Error('Akun kas/bank tidak ditemukan.');
+
+        // Refund ke customer -> Kas/Bank kita berkurang
+        await tx.financialAccount.update({
+          where: { id: acc.id },
+          data: { balance: { decrement: numAmount } }
+        });
+        resolvedAccountId = acc.id;
+      } else if (type === 'DEPOSIT_USED') {
+        if (!saleId) throw new Error('Pilih invoice tagihan piutang yang akan dipotong deposit.');
+        if (numAmount > availableDeposit + 0.01) {
+          throw new Error(`Saldo deposit customer tidak mencukupi (Tersedia: Rp ${Math.max(0, availableDeposit).toLocaleString('id-ID')}).`);
+        }
+
+        const sale = await tx.sale.findFirst({
+          where: { id: Number(saleId), companyId: tenantId, customerId }
+        });
+        if (!sale) throw new Error('Invoice tagihan tidak ditemukan untuk customer ini.');
+        if (['PAID', 'CANCELLED', 'RETURNED', 'VOID'].includes(sale.status)) {
+          throw new Error('Invoice ini sudah lunas atau dibatalkan.');
+        }
+
+        const remainingSale = parseFloat(((sale.totalAmount || 0) - (sale.paidAmount || 0)).toFixed(2));
+        if (numAmount > remainingSale + 0.01) {
+          throw new Error(`Nominal potong deposit melebihi sisa tagihan invoice (Sisa: Rp ${Math.max(0, remainingSale).toLocaleString('id-ID')}).`);
+        }
+
+        const newPaidAmount = parseFloat(((sale.paidAmount || 0) + numAmount).toFixed(2));
+        const isFullyPaid = newPaidAmount >= sale.totalAmount - 0.01;
+        const newStatus = isFullyPaid ? 'PAID' : 'PARTIALLY_PAID';
+
+        await tx.sale.update({
+          where: { id: sale.id },
+          data: {
+            paidAmount: newPaidAmount,
+            status: newStatus,
+            updatedAt: new Date()
+          }
+        });
+
+        // Restore B2B contract usedCredit
+        const activeContract = await tx.b2BContract.findFirst({
+          where: {
+            companyId: tenantId,
+            customerId,
+            status: 'ACTIVE',
+            startDate: { lte: txDate },
+            endDate: { gte: txDate }
+          }
+        }) || await tx.b2BContract.findFirst({
+          where: {
+            companyId: tenantId,
+            customerId,
+            status: 'ACTIVE'
+          },
+          orderBy: { endDate: 'desc' }
+        });
+
+        if (activeContract) {
+          await tx.b2BContract.update({
+            where: { id: activeContract.id },
+            data: { usedCredit: Math.max(0, (activeContract.usedCredit || 0) - numAmount) }
+          });
+        }
+
+        resolvedPaymentMethod = 'POTONG_DEPOSIT';
+        resolvedAccountId = null;
+        resolvedSaleId = sale.id;
+        resolvedRef = resolvedRef || sale.invoiceNumber;
+        resolvedNotes = resolvedNotes || `Potong deposit untuk ${isFullyPaid ? 'pelunasan' : 'cicilan'} Inv ${sale.invoiceNumber}`;
+      }
+
+      const newTx = await tx.customerTransaction.create({
+        data: {
+          companyId: tenantId,
+          customerId,
+          type,
+          amount: numAmount,
+          paymentMethod: resolvedPaymentMethod,
+          financialAccountId: resolvedAccountId,
+          saleId: resolvedSaleId,
+          referenceNumber: resolvedRef,
+          notes: resolvedNotes,
+          date: txDate,
+          createdById: userId
+        }
+      });
+
+      return newTx;
+    }, { timeout: 30000 });
+
+    res.status(201).json({ success: true, transaction: result });
+  } catch (error: any) {
+    console.error('Customer B2B transaction error:', error);
+    res.status(400).json({ error: error.message || 'Gagal memproses transaksi customer B2B' });
   }
 });
 

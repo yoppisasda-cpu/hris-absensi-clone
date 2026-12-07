@@ -2,9 +2,10 @@
 
 import React, { useState, useEffect } from 'react';
 import api from '@/lib/api';
-import { Plus, Edit2, Trash2, FileText, X, AlertCircle } from 'lucide-react';
+import { Plus, Edit2, Trash2, FileText, X, AlertCircle, Wallet } from 'lucide-react';
 import { format, differenceInDays } from 'date-fns';
 import DashboardLayout from "@/components/layout/DashboardLayout";
+import CustomerFinancialModal from "@/components/sales/CustomerFinancialModal";
 
 export default function B2BContractsPage() {
   const [contracts, setContracts] = useState<any[]>([]);
@@ -15,6 +16,7 @@ export default function B2BContractsPage() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [products, setProducts] = useState<any[]>([]);
   const [contractItems, setContractItems] = useState<{ productId: string, contractPrice: string, unit: string, conversionFactor: string }[]>([]);
+  const [selectedCustomerForFinance, setSelectedCustomerForFinance] = useState<any | null>(null);
   
   const [formData, setFormData] = useState({
     customerId: '',
@@ -199,6 +201,20 @@ export default function B2BContractsPage() {
                   <td className="p-4">
                     <div className="font-medium">{contract.customer?.name}</div>
                     <div className="text-xs text-slate-500">{contract.picName}</div>
+                    {((contract.customerDepositBalance || 0) > 0 || (contract.customerReceivableBalance || 0) > 0) && (
+                      <div className="flex flex-wrap gap-1.5 mt-1.5">
+                        {(contract.customerDepositBalance || 0) > 0 && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                            Deposit: Rp {Number(contract.customerDepositBalance).toLocaleString('id-ID')}
+                          </span>
+                        )}
+                        {(contract.customerReceivableBalance || 0) > 0 && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20">
+                            Piutang: Rp {Number(contract.customerReceivableBalance).toLocaleString('id-ID')}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </td>
                   <td className="p-4">
                     <div className="text-sm">{format(new Date(contract.startDate), 'dd MMM yyyy')} -</div>
@@ -220,10 +236,19 @@ export default function B2BContractsPage() {
                   </td>
                   <td className="p-4">
                     <div className="flex items-center justify-center gap-2">
-                      <button onClick={() => openEditModal(contract)} className="p-2 text-slate-400 hover:text-indigo-400 transition-colors bg-slate-800/50 hover:bg-slate-800 rounded-lg">
+                      {contract.customer && (
+                        <button
+                          onClick={() => setSelectedCustomerForFinance(contract.customer)}
+                          title="Buku Finansial Customer B2B (Deposit & Piutang)"
+                          className="p-2 text-amber-400 hover:text-amber-300 transition-colors bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 rounded-lg"
+                        >
+                          <Wallet className="w-4 h-4" />
+                        </button>
+                      )}
+                      <button onClick={() => openEditModal(contract)} title="Edit Kontrak" className="p-2 text-slate-400 hover:text-indigo-400 transition-colors bg-slate-800/50 hover:bg-slate-800 rounded-lg">
                         <Edit2 className="w-4 h-4" />
                       </button>
-                      <button onClick={() => handleDelete(contract.id)} className="p-2 text-slate-400 hover:text-rose-400 transition-colors bg-slate-800/50 hover:bg-slate-800 rounded-lg">
+                      <button onClick={() => handleDelete(contract.id)} title="Hapus Kontrak" className="p-2 text-slate-400 hover:text-rose-400 transition-colors bg-slate-800/50 hover:bg-slate-800 rounded-lg">
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
@@ -380,6 +405,14 @@ export default function B2BContractsPage() {
             </form>
           </div>
         </div>
+      )}
+      {selectedCustomerForFinance && (
+        <CustomerFinancialModal
+          isOpen={!!selectedCustomerForFinance}
+          onClose={() => setSelectedCustomerForFinance(null)}
+          customer={selectedCustomerForFinance}
+          onSuccess={fetchData}
+        />
       )}
     </div>
     </DashboardLayout>

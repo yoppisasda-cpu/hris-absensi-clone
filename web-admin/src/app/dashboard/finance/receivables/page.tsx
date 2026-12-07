@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { ArrowUpCircle, Search, Filter, Calendar, AlertCircle, ShoppingBag, User, CheckCircle2, FileCheck, Loader2 } from 'lucide-react';
+import { ArrowUpCircle, Search, Filter, Calendar, AlertCircle, ShoppingBag, User, CheckCircle2, FileCheck, Loader2, Wallet } from 'lucide-react';
 import api from '@/lib/api';
 import DashboardLayout from "@/components/layout/DashboardLayout";
 
@@ -18,7 +18,9 @@ export default function ReceivablesPage() {
         accountId: '', 
         date: new Date().toISOString().split('T')[0],
         paymentAmount: '',
-        remainingAmount: 0
+        remainingAmount: 0,
+        customerDepositBalance: 0,
+        depositDeduction: ''
     });
     const [accounts, setAccounts] = useState<any[]>([]);
 
@@ -81,28 +83,43 @@ export default function ReceivablesPage() {
 
     const handlePayClick = (r: any) => {
         const remaining = r.totalAmount - (r.paidAmount || 0);
+        const custDeposit = Math.max(0, Number(r.customerDepositBalance || 0));
         setPayData({ 
             id: r.id, 
             accountId: accounts.length > 0 ? accounts[0].id.toString() : '', 
             date: new Date().toISOString().split('T')[0],
             paymentAmount: remaining.toFixed(0),
-            remainingAmount: remaining
+            remainingAmount: remaining,
+            customerDepositBalance: custDeposit,
+            depositDeduction: ''
         });
         fetchAccounts(); // Fetch latest balance before opening
         setIsPayModalOpen(true);
     };
 
     const confirmPayment = async () => {
-        if (!payData.accountId) return alert("Pilih akun pembayaran");
-        if (!payData.paymentAmount || parseFloat(payData.paymentAmount) <= 0) {
+        const parsedAmount = parseFloat(payData.paymentAmount || '0');
+        if (!payData.paymentAmount || isNaN(parsedAmount) || parsedAmount <= 0) {
             return alert("Nominal pembayaran tidak valid");
+        }
+        const parsedDeposit = Math.max(0, parseFloat(payData.depositDeduction || '0') || 0);
+        if (parsedDeposit > payData.customerDepositBalance + 0.01) {
+            return alert("Nominal potong deposit melebihi saldo deposit customer");
+        }
+        if (parsedDeposit > parsedAmount + 0.01) {
+            return alert("Nominal potong deposit tidak boleh melebihi nominal pembayaran");
+        }
+        const cashNeeded = Math.max(0, parsedAmount - parsedDeposit);
+        if (cashNeeded > 0 && !payData.accountId) {
+            return alert("Pilih akun pembayaran (Kas/Bank) untuk sisa nominal tunai/transfer");
         }
         try {
             setUpdatingId(payData.id);
             await api.patch(`/finance/sales/${payData.id}/pay`, {
-                accountId: payData.accountId,
+                accountId: cashNeeded > 0 ? payData.accountId : null,
                 paymentDate: payData.date,
-                paymentAmount: parseFloat(payData.paymentAmount)
+                paymentAmount: parsedAmount,
+                depositDeduction: parsedDeposit
             });
             await fetchReceivables();
             await fetchAccounts(); // Refresh account balances after payment
@@ -210,7 +227,15 @@ export default function ReceivablesPage() {
                                                     <div className="h-9 w-9 rounded-full bg-slate-100 flex items-center justify-center">
                                                         <User className="h-5 w-5 text-slate-400" />
                                                     </div>
-                                                    <p className="text-sm font-black text-slate-900">{r.customerName || 'Guest / Umum'}</p>
+                                                    <div>
+                                                        <p className="text-sm font-black text-slate-900">{r.customerName || 'Guest / Umum'}</p>
+                                                        {Number(r.customerDepositBalance || 0) > 0 && (
+                                                            <span className="inline-flex items-center gap-1 mt-0.5 px-2 py-0.5 rounded-full text-[9px] font-black bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                                                <Wallet className="h-2.5 w-2.5" />
+                                                                Deposit: Rp {Number(r.customerDepositBalance).toLocaleString('id-ID')}
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 </div>
                                             </td>
                                             <td className="px-6 py-4">
@@ -397,19 +422,75 @@ export default function ReceivablesPage() {
                                 )}
                             </div>
 
-                            <div>
-                                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1 block">Terima di Akun (Kas/Bank)</label>
-                                <select 
-                                    value={payData.accountId}
-                                    onChange={(e) => setPayData({...payData, accountId: e.target.value})}
-                                    className="w-full px-4 py-3 bg-slate-50 rounded-xl border border-slate-100 focus:border-emerald-500 outline-none transition-all font-bold text-slate-700"
-                                >
-                                    <option value="">Pilih Akun...</option>
-                                    {accounts.map(acc => (
-                                        <option key={acc.id} value={acc.id}>{acc.name} (Rp {acc.balance.toLocaleString()})</option>
-                                    ))}
-                                </select>
-                            </div>
+                            {payData.customerDepositBalance > 0 && (() => {
+                                const parsedPay = Math.max(0, parseFloat(payData.paymentAmount || '0') || 0);
+                                const parsedDep = Math.max(0, parseFloat(payData.depositDeduction || '0') || 0);
+                                const maxDep = Math.min(parsedPay, payData.customerDepositBalance);
+                                const cashPay = Math.max(0, parsedPay - Math.min(parsedDep, parsedPay));
+                                return (
+                                    <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2.5">
+                                        <div className="flex items-center justify-between">
+                                            <span className="text-[10px] font-black text-emerald-700 uppercase tracking-widest flex items-center gap-1.5">
+                                                <Wallet className="h-3.5 w-3.5" />
+                                                Potong Deposit Customer
+                                            </span>
+                                            <button
+                                                type="button"
+                                                onClick={() => setPayData({ ...payData, depositDeduction: maxDep > 0 ? maxDep.toFixed(0) : '' })}
+                                                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[9px] font-black rounded-lg uppercase tracking-wider transition-all"
+                                            >
+                                                Pakai Maksimal
+                                            </button>
+                                        </div>
+                                        <p className="text-[11px] font-bold text-emerald-800">
+                                            Saldo Deposit Tersedia: Rp {payData.customerDepositBalance.toLocaleString('id-ID')}
+                                        </p>
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            max={maxDep}
+                                            placeholder="0 (Opsional — nominal potong deposit)"
+                                            value={payData.depositDeduction}
+                                            onChange={(e) => setPayData({ ...payData, depositDeduction: e.target.value })}
+                                            className="w-full px-3.5 py-2.5 bg-white rounded-xl border border-emerald-200 focus:border-emerald-500 outline-none font-bold text-slate-800 text-sm"
+                                        />
+                                        <div className="flex justify-between text-[11px] font-bold pt-1 border-t border-emerald-200/70">
+                                            <span className="text-emerald-700">Potong Deposit: Rp {Math.min(parsedDep, parsedPay).toLocaleString('id-ID')}</span>
+                                            <span className="text-slate-700">Bayar Kas/Bank: Rp {cashPay.toLocaleString('id-ID')}</span>
+                                        </div>
+                                    </div>
+                                );
+                            })()}
+
+                            {(() => {
+                                const parsedPay = Math.max(0, parseFloat(payData.paymentAmount || '0') || 0);
+                                const parsedDep = Math.max(0, parseFloat(payData.depositDeduction || '0') || 0);
+                                const cashPay = Math.max(0, parsedPay - Math.min(parsedDep, parsedPay));
+                                if (cashPay <= 0 && parsedPay > 0) {
+                                    return (
+                                        <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-[11px] font-bold text-indigo-700">
+                                            ✓ Pelunasan 100% menggunakan Saldo Deposit Customer (tidak menambah kas/bank baru).
+                                        </div>
+                                    );
+                                }
+                                return (
+                                    <div>
+                                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1 block">
+                                            Terima di Akun (Kas/Bank){parsedDep > 0 ? ` — Sisa Rp ${cashPay.toLocaleString('id-ID')}` : ''}
+                                        </label>
+                                        <select 
+                                            value={payData.accountId}
+                                            onChange={(e) => setPayData({...payData, accountId: e.target.value})}
+                                            className="w-full px-4 py-3 bg-slate-50 rounded-xl border border-slate-100 focus:border-emerald-500 outline-none transition-all font-bold text-slate-700"
+                                        >
+                                            <option value="">Pilih Akun...</option>
+                                            {accounts.map(acc => (
+                                                <option key={acc.id} value={acc.id}>{acc.name} (Rp {acc.balance.toLocaleString()})</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                );
+                            })()}
                             
                             <div>
                                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1 block">Tanggal Pelunasan</label>
@@ -431,7 +512,11 @@ export default function ReceivablesPage() {
                             </button>
                             <button 
                                 onClick={confirmPayment}
-                                disabled={updatingId !== null || !payData.accountId || !payData.paymentAmount}
+                                disabled={
+                                    updatingId !== null ||
+                                    !payData.paymentAmount ||
+                                    (Math.max(0, (parseFloat(payData.paymentAmount || '0') || 0) - (parseFloat(payData.depositDeduction || '0') || 0)) > 0 && !payData.accountId)
+                                }
                                 className="flex-1 py-3 bg-emerald-600 text-white rounded-2xl font-black uppercase text-xs tracking-widest hover:bg-emerald-700 shadow-lg shadow-emerald-100 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
                             >
                                 {updatingId !== null ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileCheck className="h-4 w-4" />}

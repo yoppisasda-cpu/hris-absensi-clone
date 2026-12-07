@@ -647,6 +647,31 @@ export default function BalanceSheetPage() {
                                             <td className="px-6 py-3 text-right text-sm font-bold text-slate-900">Rp {displayData?.liabilities.totalHutangBank.toLocaleString()}</td>
                                         </tr>
                                     )}
+                                    {(displayData?.liabilities.totalCustomerDeposits || 0) > 0 && (
+                                        <>
+                                            <tr
+                                                onClick={() => togglePiutang('customerDeposits')}
+                                                className="hover:bg-slate-50 transition-colors cursor-pointer"
+                                            >
+                                                <td className="px-10 py-3 text-sm font-semibold text-slate-600 flex items-center justify-between">
+                                                    <div className="flex items-center gap-2">
+                                                        <Wallet className="h-3 w-3 text-emerald-600" />
+                                                        Uang Muka / Deposit Pelanggan B2B
+                                                    </div>
+                                                    {expandedPiutang['customerDeposits'] ? <ChevronUp className="h-4 w-4 text-slate-400" /> : <ChevronDown className="h-4 w-4 text-slate-400" />}
+                                                </td>
+                                                <td className="px-6 py-3 text-right text-sm font-bold text-slate-900">Rp {Number(displayData?.liabilities.totalCustomerDeposits || 0).toLocaleString()}</td>
+                                            </tr>
+                                            {expandedPiutang['customerDeposits'] && displayData?.liabilities.customerDepositDetails?.map((item: any, idx: number) => (
+                                                <tr key={`cdep-${idx}`} className="bg-slate-50/50">
+                                                    <td className="pl-16 pr-6 py-2 text-xs text-slate-600">
+                                                        <span className="font-semibold text-slate-800">{item.customerName}</span>
+                                                    </td>
+                                                    <td className="px-6 py-2 text-right text-xs font-semibold text-slate-700">Rp {Number(item.amount || 0).toLocaleString()}</td>
+                                                </tr>
+                                            ))}
+                                        </>
+                                    )}
                                     <tr className="bg-slate-50">
                                         <td className="px-6 py-3 font-bold text-slate-700 text-xs italic not-italic">TOTAL KEWAJIBAN</td>
                                         <td className="px-6 py-3 text-right font-black text-slate-900 text-sm italic underline">Rp {displayData?.liabilities.total.toLocaleString()}</td>
