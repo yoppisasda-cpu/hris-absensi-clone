@@ -1518,6 +1518,9 @@ app.patch('/api/sales/orders/:id/status', tenantMiddleware, async (req: Request,
   try {
     const tenantId = Number((req as any).tenantId);
     const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      return res.status(400).json({ error: 'ID pesanan tidak valid' });
+    }
     const { status } = req.body;
 
     const order = await prisma.salesOrder.findFirst({
@@ -1546,6 +1549,9 @@ app.patch('/api/sales/orders/:id/shipped-date', tenantMiddleware, async (req: Re
   try {
     const tenantId = Number((req as any).tenantId);
     const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      return res.status(400).json({ error: 'ID pesanan tidak valid' });
+    }
     const { shippedAt } = req.body;
 
     const order = await prisma.salesOrder.findFirst({
@@ -1621,6 +1627,9 @@ app.post('/api/sales/orders/:id/convert', tenantMiddleware, async (req: Request,
   try {
     const tenantId = Number((req as any).tenantId);
     const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      return res.status(400).json({ error: 'ID pesanan tidak valid' });
+    }
     const rawUserId = (req as any).userId;
     const userId = (rawUserId && !isNaN(Number(rawUserId)) && Number(rawUserId) > 0) ? Number(rawUserId) : null;
     const { dueDate, dpAmount, dpPaymentMethod, dpAccountId, dpDate } = req.body;
@@ -1882,6 +1891,9 @@ app.post('/api/sales/orders/:id/revert-invoice', tenantMiddleware, async (req: R
   try {
     const tenantId = Number((req as any).tenantId);
     const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      return res.status(400).json({ error: 'ID pesanan tidak valid' });
+    }
     const userId = Number((req as any).userId);
 
     // 1. Role Verification
@@ -2025,6 +2037,9 @@ app.get('/api/sales/orders/:id', tenantMiddleware, async (req: Request, res: Res
   try {
     const tenantId = Number((req as any).tenantId);
     const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      return res.status(400).json({ error: 'ID pesanan tidak valid' });
+    }
 
     const order = await prisma.salesOrder.findFirst({
       where: { id: orderId, companyId: tenantId },
@@ -2038,14 +2053,23 @@ app.get('/api/sales/orders/:id', tenantMiddleware, async (req: Request, res: Res
 
     if (!order) return res.status(404).json({ error: 'Pesanan tidak ditemukan' });
 
-    // Include company for delivery note / printing
+    // Include company & bank accounts for delivery note / proforma DP printing
     const company = await prisma.company.findUnique({ where: { id: tenantId } });
     if (company && company.logoUrl && company.logoUrl.startsWith('/uploads')) {
       const baseUrl = `${req.protocol}://${req.get('host')}`;
       company.logoUrl = `${baseUrl}${company.logoUrl}`;
     }
 
-    res.json({ ...order, company });
+    const bankAccounts = await prisma.financialAccount.findMany({
+      where: {
+        companyId: tenantId,
+        type: 'BANK',
+        accountNumber: { not: null }
+      },
+      orderBy: { name: 'asc' }
+    });
+
+    res.json({ ...order, company, bankAccounts });
   } catch (error: any) {
     console.error("GET SINGLE SALES ORDER ERROR:", error);
     res.status(500).json({ error: 'Gagal memuat pesanan: ' + error.message });
@@ -2057,6 +2081,9 @@ app.put('/api/sales/orders/:id', tenantMiddleware, async (req: Request, res: Res
   try {
     const tenantId = Number((req as any).tenantId);
     const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      return res.status(400).json({ error: 'ID pesanan tidak valid' });
+    }
     const { customerId, orderNumber, date, notes, items, taxRate, dpAmount } = req.body;
 
     if (!customerId || !orderNumber || !items || items.length === 0) {
@@ -2136,6 +2163,9 @@ app.delete('/api/sales/orders/:id', tenantMiddleware, async (req: Request, res: 
   try {
     const tenantId = Number((req as any).tenantId);
     const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      return res.status(400).json({ error: 'ID pesanan tidak valid' });
+    }
     const userId = Number((req as any).userId);
 
     const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } });

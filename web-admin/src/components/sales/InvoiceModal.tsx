@@ -56,6 +56,7 @@ export default function InvoiceModal({ isOpen, onClose, saleId }: { isOpen: bool
 
     const fetchSaleDetail = async () => {
         setLoading(true);
+        setSale(null);
         try {
             const res = await api.get(`/sales/${saleId}`);
             setSale(res.data);
@@ -68,6 +69,7 @@ export default function InvoiceModal({ isOpen, onClose, saleId }: { isOpen: bool
             }
         } catch (error) {
             console.error("Gagal mengambil detail invoice", error);
+            setSale(null);
         } finally {
             setLoading(false);
         }
@@ -97,10 +99,16 @@ export default function InvoiceModal({ isOpen, onClose, saleId }: { isOpen: bool
             .map(style => style.outerHTML)
             .join('\n');
 
+        const safeInvoiceNumber = String(sale?.invoiceNumber || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+
         printWindow.document.write(`
             <html>
                 <head>
-                    <title>${printMode === 'DP_RECEIPT' ? 'Kwitansi DP' : 'Invoice'} - ${sale.invoiceNumber}</title>
+                    <title>${printMode === 'DP_RECEIPT' ? 'Kwitansi DP' : 'Invoice'} - ${safeInvoiceNumber}</title>
                     ${styles}
                     <style>
                         @page {
@@ -185,49 +193,60 @@ export default function InvoiceModal({ isOpen, onClose, saleId }: { isOpen: bool
     return (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 print:static print:p-0 print:block print:w-full print:h-auto print:overflow-visible">
             {/* Backdrop - never printed */}
-            <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-md print:hidden" onClick={onClose} />
+            <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-md print:hidden" onClick={onClose} />
 
-            {/* Control Buttons - OUTSIDE printable area, always print:hidden */}
-            <div id="invoice-controls" className="absolute top-8 right-8 flex items-center gap-3 z-[200] print:hidden">
-                {sale && Number(sale.paidAmount || 0) > 0 && Number(sale.paidAmount || 0) < Number(sale.totalAmount || 0) - 0.01 && (
-                    <div className="flex items-center bg-slate-900/90 border border-white/10 rounded-2xl p-1 shadow-lg">
+            {/* Modal Stack: Controls directly above printable invoice */}
+            <div className="relative z-[110] w-full max-w-3xl flex flex-col gap-3 max-h-[95vh] print:max-h-none print:max-w-none print:block">
+                {/* Control Bar - OUTSIDE printable area, always print:hidden */}
+                <div id="invoice-controls" className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/95 border border-white/10 rounded-2xl px-4 py-2.5 shadow-2xl print:hidden">
+                    <div className="flex items-center gap-2">
+                        {sale && Number(sale.paidAmount || 0) > 0 && Number(sale.paidAmount || 0) < Number(sale.totalAmount || 0) - 0.01 ? (
+                            <div className="flex items-center bg-slate-950 border border-white/10 rounded-xl p-1">
+                                <button
+                                    type="button"
+                                    onClick={() => setPrintMode('INVOICE')}
+                                    className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all ${
+                                        printMode === 'INVOICE' ? 'bg-white text-slate-950 shadow' : 'text-slate-300 hover:text-white'
+                                    }`}
+                                >
+                                    Invoice Tagihan
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setPrintMode('DP_RECEIPT')}
+                                    className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all ${
+                                        printMode === 'DP_RECEIPT' ? 'bg-emerald-500 text-white shadow' : 'text-slate-300 hover:text-white'
+                                    }`}
+                                >
+                                    Kwitansi DP
+                                </button>
+                            </div>
+                        ) : (
+                            <span className="text-[10px] font-black uppercase tracking-widest text-slate-300 px-1">
+                                Preview Dokumen Invoice
+                            </span>
+                        )}
+                    </div>
+                    <div className="flex items-center gap-2">
                         <button
-                            type="button"
-                            onClick={() => setPrintMode('INVOICE')}
-                            className={`px-3 py-2 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all ${
-                                printMode === 'INVOICE' ? 'bg-white text-slate-950' : 'text-slate-300 hover:text-white'
-                            }`}
+                            onClick={handlePrint}
+                            disabled={loading || !sale}
+                            className="flex items-center gap-2 px-4 py-2 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-950 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all shadow-lg active:scale-95"
                         >
-                            Invoice Tagihan
+                            <Printer className="h-4 w-4 stroke-[2.5px]" /> {printMode === 'DP_RECEIPT' ? 'Cetak Kwitansi DP' : 'Cetak Invoice'}
                         </button>
                         <button
-                            type="button"
-                            onClick={() => setPrintMode('DP_RECEIPT')}
-                            className={`px-3 py-2 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all ${
-                                printMode === 'DP_RECEIPT' ? 'bg-emerald-500 text-white' : 'text-slate-300 hover:text-white'
-                            }`}
+                            onClick={onClose}
+                            className="h-9 w-9 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-white/10 rounded-xl flex items-center justify-center transition-all active:scale-95"
+                            title="Tutup"
                         >
-                            Kwitansi DP
+                            <X className="h-4 w-4 stroke-[2.5px]" />
                         </button>
                     </div>
-                )}
-                <button
-                    onClick={handlePrint}
-                    className="flex items-center gap-2 px-5 py-3 bg-slate-950 hover:bg-slate-900 text-white rounded-2xl text-[10px] font-black uppercase tracking-widest transition-all shadow-lg active:scale-95 border border-white/10"
-                >
-                    <Printer className="h-4 w-4 stroke-[2.5px]" /> {printMode === 'DP_RECEIPT' ? 'Cetak Kwitansi DP' : 'Cetak Invoice'}
-                </button>
-                <button
-                    onClick={onClose}
-                    className="h-10 w-10 bg-slate-50 hover:bg-slate-100 text-slate-500 hover:text-slate-900 border border-slate-200/60 rounded-2xl flex items-center justify-center transition-all active:scale-95"
-                    title="Tutup"
-                >
-                    <X className="h-4 w-4 stroke-[2.5px]" />
-                </button>
-            </div>
+                </div>
 
-            {/* Printable Invoice Card — only this is captured by @media print */}
-            <div id="printable-invoice" className="bg-white w-full max-w-3xl rounded-[2.5rem] border border-slate-200 relative overflow-hidden shadow-2xl animate-in zoom-in-95 duration-300 flex flex-col max-h-[95vh] print:max-h-none print:shadow-none print:rounded-none print:border-none print:block print:overflow-visible">
+                {/* Printable Invoice Card — only this is captured by @media print */}
+                <div id="printable-invoice" className="bg-white w-full rounded-[2.5rem] border border-slate-200 relative overflow-hidden shadow-2xl animate-in zoom-in-95 duration-300 flex flex-col flex-1 min-h-0 print:max-h-none print:shadow-none print:rounded-none print:border-none print:block print:overflow-visible">
                 <div className="overflow-y-auto p-6 md:p-8 print:p-0 print:overflow-visible no-scrollbar print:block">
                     {loading ? (
                         <div className="flex flex-col items-center justify-center py-20 animate-pulse">
@@ -619,6 +638,7 @@ export default function InvoiceModal({ isOpen, onClose, saleId }: { isOpen: bool
                             <p className="text-rose-500 font-black italic uppercase tracking-[0.5em] text-sm animate-pulse">DATA_KOSONG_EXCEPTION</p>
                         </div>
                     )}
+                </div>
                 </div>
             </div>
             <style dangerouslySetInnerHTML={{__html: `

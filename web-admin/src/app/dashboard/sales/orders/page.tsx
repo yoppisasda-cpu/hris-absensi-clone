@@ -8,6 +8,7 @@ import api from "@/lib/api";
 import CreateSalesOrderModal from "@/components/sales/CreateSalesOrderModal";
 import InvoiceModal from "@/components/sales/InvoiceModal";
 import DeliveryNoteModal from "@/components/sales/DeliveryNoteModal";
+import DpProformaModal from "@/components/sales/DpProformaModal";
 
 const formatCurrency = (amount: number) => {
     return new Intl.NumberFormat("id-ID", {
@@ -32,6 +33,8 @@ export default function SalesOrdersPage() {
   const [selectedSaleId, setSelectedSaleId] = useState<number | null>(null);
   const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
   const [isDeliveryNoteModalOpen, setIsDeliveryNoteModalOpen] = useState(false);
+  const [dpProformaOrderId, setDpProformaOrderId] = useState<number | null>(null);
+  const [isDpProformaModalOpen, setIsDpProformaModalOpen] = useState(false);
   const [sortOrder, setSortOrder] = useState<"desc" | "asc">("desc");
   const [searchQuery, setSearchQuery] = useState("");
   const [accounts, setAccounts] = useState<any[]>([]);
@@ -458,6 +461,19 @@ export default function SalesOrdersPage() {
                               </button>
                             </>
                           )}
+                          {order.status !== 'INVOICED' && order.status !== 'CANCELLED' && Number(order.dpAmount || 0) > 0 && (
+                            <button
+                              onClick={() => {
+                                setDpProformaOrderId(order.id);
+                                setIsDpProformaModalOpen(true);
+                              }}
+                              className="px-3.5 py-2 bg-cyan-500/10 text-cyan-400 hover:bg-cyan-500/20 font-black rounded-xl text-[9px] uppercase tracking-widest flex items-center gap-1.5 transition-all border border-cyan-500/20 active:scale-95"
+                              title="Cetak Invoice Tagihan DP Awal (Proforma)"
+                            >
+                              <FileText className="w-3.5 h-3.5 stroke-[3px]" />
+                              <span>Tagihan DP</span>
+                            </button>
+                          )}
                           {(order.status === 'SHIPPED' || order.status === 'APPROVED' || order.status === 'PREPARING') && (
                             <button
                               onClick={() => openConvertModal(order)}
@@ -547,6 +563,17 @@ export default function SalesOrdersPage() {
                 setSelectedOrderId(null);
               }}
               orderId={selectedOrderId}
+            />
+        )}
+
+        {dpProformaOrderId && (
+            <DpProformaModal
+              isOpen={isDpProformaModalOpen}
+              onClose={() => {
+                setIsDpProformaModalOpen(false);
+                setDpProformaOrderId(null);
+              }}
+              orderId={dpProformaOrderId}
             />
         )}
 
