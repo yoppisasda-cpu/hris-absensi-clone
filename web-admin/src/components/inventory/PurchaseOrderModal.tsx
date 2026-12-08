@@ -32,6 +32,11 @@ export default function PurchaseOrderModal({ isOpen, onClose, onSuccess, initial
                     ...prev,
                     items: initialItems
                 }));
+            } else {
+                setFormData(prev => ({
+                    ...prev,
+                    items: [{ productId: "", quantity: 1, price: 0 }]
+                }));
             }
         }
     }, [isOpen, initialItems]);

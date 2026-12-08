@@ -3483,16 +3483,94 @@ app.get('/api/inventory/ai-po-recommendations', tenantMiddleware, async (req: Re
 
     // Optional Branch Filter
     const reqBranchId = req.query.branchId as string;
+    let parsedBranchId: number | null = null;
     if (reqBranchId && reqBranchId !== 'all') {
       if (reqBranchId === 'null') {
         whereConditions.push(`s."branchId" IS NULL`);
       } else {
-        whereConditions.push(`s."branchId" = $4`);
-        queryParams.push(parseInt(reqBranchId));
+        const candidateBranchId = parseInt(reqBranchId);
+        if (!isNaN(candidateBranchId)) {
+          parsedBranchId = candidateBranchId;
+          whereConditions.push(`s."branchId" = $4`);
+          queryParams.push(parsedBranchId);
+        }
       }
     }
 
     const whereClause = whereConditions.join(' AND ');
+
+    // 2b. Resolve Branch-Aware Warehouse Stock (jika user memilih cabang spesifik)
+    let branchWarehouseIds: number[] = [];
+    let branchWarehouseNames: string[] = [];
+    let stockScope: 'GLOBAL' | 'BRANCH_WAREHOUSE' | 'GLOBAL_FALLBACK' = 'GLOBAL';
+    const branchStockMap = new Map<number, number>();
+
+    if (parsedBranchId !== null) {
+      const branchWarehouses = await prisma.warehouse.findMany({
+        where: { companyId: tenantId, branchId: parsedBranchId },
+        select: { id: true, name: true }
+      });
+
+      if (branchWarehouses.length > 0) {
+        stockScope = 'BRANCH_WAREHOUSE';
+        branchWarehouseIds = branchWarehouses.map(w => w.id);
+        branchWarehouseNames = branchWarehouses.map(w => w.name);
+
+        const whStocks = await prisma.warehouseStock.findMany({
+          where: { warehouseId: { in: branchWarehouseIds } },
+          select: { productId: true, quantity: true }
+        });
+        for (const ws of whStocks) {
+          branchStockMap.set(ws.productId, (branchStockMap.get(ws.productId) || 0) + (Number(ws.quantity) || 0));
+        }
+      } else {
+        stockScope = 'GLOBAL_FALLBACK';
+      }
+    }
+
+    // 2c. Fetch Active / On-Order PO Quantities (PENDING, APPROVED, PARTIAL) to prevent double-ordering
+    const activePoItems = await prisma.purchaseOrderItem.findMany({
+      where: {
+        purchaseOrder: {
+          companyId: tenantId,
+          status: { in: ['PENDING', 'APPROVED', 'PARTIAL'] },
+          ...(branchWarehouseIds.length > 0 ? { warehouseId: { in: branchWarehouseIds } } : {})
+        }
+      },
+      select: {
+        productId: true,
+        quantity: true,
+        receivedQty: true
+      }
+    });
+
+    const onOrderPurchaseQtyMap = new Map<number, number>();
+    for (const poi of activePoItems) {
+      const remainingPurchaseQty = Math.max(0, (Number(poi.quantity) || 0) - (Number(poi.receivedQty) || 0));
+      if (remainingPurchaseQty > 0) {
+        onOrderPurchaseQtyMap.set(
+          poi.productId,
+          (onOrderPurchaseQtyMap.get(poi.productId) || 0) + remainingPurchaseQty
+        );
+      }
+    }
+
+    // 2d. Fetch Latest Valid PO Price per product (most accurate vendor price per purchaseUnit)
+    const lastPoPricesRaw: any[] = await prisma.$queryRawUnsafe(`
+      SELECT DISTINCT ON (poi."productId")
+        poi."productId",
+        poi.price as "lastPoPrice"
+      FROM "PurchaseOrderItem" poi
+      JOIN "PurchaseOrder" po ON po.id = poi."purchaseOrderId"
+      WHERE po."companyId" = $1
+        AND po.status NOT IN ('REJECTED', 'CANCELLED')
+        AND poi.price > 0
+      ORDER BY poi."productId", po.date DESC, poi.id DESC
+    `, tenantId);
+    const lastPoPriceMap = new Map<number, number>();
+    for (const row of lastPoPricesRaw) {
+      lastPoPriceMap.set(Number(row.productId), Number(row.lastPoPrice) || 0);
+    }
 
     // 3. Fetch Net Sales per item using clean POS sales conditions
     const saleItems: any[] = await prisma.$queryRawUnsafe(`
@@ -3545,8 +3623,9 @@ app.get('/api/inventory/ai-po-recommendations', tenantMiddleware, async (req: Re
       resolveConsumption(Number(item.productId), qty);
     }
 
-    // 4. Calculate PO recommendations (Only for vendor-purchased items, i.e. items without recipe)
+    // 5. Calculate PO recommendations (Only for vendor-purchased items, converted accurately to purchaseUnit)
     const recommendations: any[] = [];
+    let coveredByPendingPoCount = 0;
 
     for (const prod of products) {
       // Products manufactured in-house (having recipes) are excluded from vendor PO
@@ -3554,44 +3633,86 @@ app.get('/api/inventory/ai-po-recommendations', tenantMiddleware, async (req: Re
         continue;
       }
 
-      const totalConsumed = consumptionMap[prod.id] || 0;
-      const avgDailySales = Math.round((totalConsumed / days) * 100) / 100;
-      const currentStock = Number(prod.stock) || 0;
-      const minStock = Number(prod.minStock) || 0;
+      const totalConsumedBase = consumptionMap[prod.id] || 0;
+      const minStockBase = Number(prod.minStock) || 0;
 
-      const targetStock = (avgDailySales * bufferDays) + minStock;
-      const deficit = targetStock - currentStock;
-      const rawSuggestedQty = Math.max(0, deficit);
-      const suggestedQty = Math.ceil(rawSuggestedQty * 10) / 10;
+      // Skip untracked items that had zero consumption in the analysis period (prevents bogus CRITICAL alerts on jasa/non-stock items)
+      if (!prod.trackStock && totalConsumedBase <= 0) {
+        continue;
+      }
+      // Skip dead tracked items with zero demand AND no minStock configured
+      if (totalConsumedBase <= 0 && minStockBase <= 0) {
+        continue;
+      }
 
-      let urgency: 'CRITICAL' | 'WARNING' | 'LOW' | 'SAFE' = 'SAFE';
-      if (currentStock <= 0 || (minStock > 0 && currentStock <= minStock * 0.5)) {
+      const factor = (Number(prod.purchaseFactor) && Number(prod.purchaseFactor) > 0)
+        ? Number(prod.purchaseFactor)
+        : 1;
+      const baseUnit = prod.unit || 'Pcs';
+      const purchaseUnit = prod.purchaseUnit || baseUnit;
+
+      const avgDailySalesBase = Math.round((totalConsumedBase / days) * 100) / 100;
+      const currentStockBase = stockScope === 'BRANCH_WAREHOUSE'
+        ? (branchStockMap.get(prod.id) || 0)
+        : (Number(prod.stock) || 0);
+
+      const onOrderPurchaseQty = Math.round((onOrderPurchaseQtyMap.get(prod.id) || 0) * 100) / 100;
+      const onOrderBase = onOrderPurchaseQty * factor;
+      // Clamp physical stock at 0 so historical negative stock drift does not inflate future PO recommendations
+      const physicalStockForCalc = Math.max(0, currentStockBase);
+      const effectiveStockBase = physicalStockForCalc + onOrderBase;
+
+      const targetStockBase = (avgDailySalesBase * bufferDays) + minStockBase;
+      const rawDeficitWithoutPo = Math.max(0, targetStockBase - physicalStockForCalc);
+      const deficitBase = Math.max(0, targetStockBase - effectiveStockBase);
+
+      // If item needed reorder based on current stock, but pending POs already cover it
+      if (deficitBase <= 0) {
+        if (rawDeficitWithoutPo > 0 && onOrderBase > 0) {
+          coveredByPendingPoCount++;
+        }
+        continue;
+      }
+
+      // Convert deficit from base unit (e.g. Gram) to purchase unit (e.g. Kg / Sak)
+      const rawSuggestedPurchaseQty = deficitBase / factor;
+      const suggestedQty = Math.max(0.1, Math.ceil(rawSuggestedPurchaseQty * 10) / 10);
+
+      let urgency: 'CRITICAL' | 'WARNING' | 'LOW' | 'SAFE' = 'LOW';
+      if (currentStockBase <= 0 || (minStockBase > 0 && currentStockBase <= minStockBase * 0.5)) {
         urgency = 'CRITICAL';
-      } else if (minStock > 0 && currentStock <= minStock) {
+      } else if (minStockBase > 0 && currentStockBase <= minStockBase) {
         urgency = 'WARNING';
-      } else if (suggestedQty > 0) {
-        urgency = 'LOW';
       }
 
-      // Include in recommendation if suggested PO qty > 0 or stock is in warning/critical status
-      if (suggestedQty > 0 || urgency === 'CRITICAL' || urgency === 'WARNING') {
-        const costPrice = Number(prod.costPrice) || 0;
-        recommendations.push({
-          productId: prod.id,
-          productName: prod.name,
-          sku: prod.sku || '-',
-          categoryName: prod.category?.name || 'Tanpa Kategori',
-          unit: prod.purchaseUnit || prod.unit || 'Pcs',
-          currentStock,
-          minStock,
-          costPrice,
-          totalSalesPeriod: totalConsumed,
-          avgDailySales,
-          suggestedQty: Math.max(1, suggestedQty),
-          estimatedTotalCost: Math.round(Math.max(1, suggestedQty) * costPrice),
-          urgency
-        });
-      }
+      const baseCostPrice = Number(prod.costPrice) || 0;
+      // Prioritize last valid vendor PO price per purchaseUnit; fallback to costPrice * purchaseFactor
+      const lastPoPrice = lastPoPriceMap.get(prod.id) || 0;
+      const purchasePrice = lastPoPrice > 0
+        ? Math.round(lastPoPrice * 100) / 100
+        : Math.round(baseCostPrice * factor * 100) / 100;
+
+      recommendations.push({
+        productId: prod.id,
+        productName: prod.name,
+        sku: prod.sku || '-',
+        categoryName: prod.category?.name || 'Tanpa Kategori',
+        unit: purchaseUnit,
+        baseUnit,
+        purchaseUnit,
+        purchaseFactor: factor,
+        currentStock: Math.round(currentStockBase * 100) / 100,
+        minStock: Math.round(minStockBase * 100) / 100,
+        onOrderQty: onOrderPurchaseQty,
+        onOrderBaseQty: Math.round(onOrderBase * 100) / 100,
+        costPrice: purchasePrice,
+        baseCostPrice,
+        totalSalesPeriod: Math.round(totalConsumedBase * 100) / 100,
+        avgDailySales: avgDailySalesBase,
+        suggestedQty,
+        estimatedTotalCost: Math.round(suggestedQty * purchasePrice),
+        urgency
+      });
     }
 
     // Sort by urgency priority: CRITICAL -> WARNING -> LOW -> SAFE, then by daily sales
@@ -3602,8 +3723,10 @@ app.get('/api/inventory/ai-po-recommendations', tenantMiddleware, async (req: Re
       return b.avgDailySales - a.avgDailySales;
     });
 
-    // 5. Generate AI insights using Gemini AI if recommendations exist
-    let aiSummary = "Stok dalam keadaan aman.";
+    // 6. Generate AI insights using Gemini AI if recommendations exist
+    let aiSummary = coveredByPendingPoCount > 0
+      ? `Stok dalam keadaan aman (${coveredByPendingPoCount} barang lainnya sudah tercakup PO yang sedang berjalan).`
+      : "Stok dalam keadaan aman.";
     if (recommendations.length > 0) {
       try {
         const top5Urgent = recommendations.slice(0, 5);
@@ -3617,9 +3740,9 @@ app.get('/api/inventory/ai-po-recommendations', tenantMiddleware, async (req: Re
           Data Toko:
           - Periode Analisis Penjualan: ${days} hari terakhir
           - Target Buffer Stok: ${bufferDays} hari
-          - Jumlah Item Membutuhkan Reorder: ${recommendations.length} barang
+          - Jumlah Item Membutuhkan Reorder: ${recommendations.length} barang${coveredByPendingPoCount > 0 ? ` (${coveredByPendingPoCount} item lain sudah tercakup PO berjalan)` : ''}
           - Produk Paling Kritis/Dibutuhkan:
-          ${top5Urgent.map(item => `- ${item.productName} (${item.categoryName}): Stok saat ini ${item.currentStock} ${item.unit}, Min Stok ${item.minStock}, Rata-rata Penjualan ${item.avgDailySales}/hari. Disarankan PO: ${item.suggestedQty} ${item.unit}`).join('\n')}
+          ${top5Urgent.map(item => `- ${item.productName} (${item.categoryName}): Stok saat ini ${item.currentStock} ${item.baseUnit}, Min Stok ${item.minStock} ${item.baseUnit}${item.onOrderQty > 0 ? `, PO Berjalan ${item.onOrderQty} ${item.purchaseUnit}` : ''}, Rata-rata Pemakaian ${item.avgDailySales} ${item.baseUnit}/hari. Disarankan PO: ${item.suggestedQty} ${item.purchaseUnit}`).join('\n')}
 
           Format Output: JSON dengan field "summary" (string markdown singkat dengan bullet points).
         `;
@@ -3639,6 +3762,9 @@ app.get('/api/inventory/ai-po-recommendations', tenantMiddleware, async (req: Re
     res.json({
       periodDays: days,
       bufferDays,
+      stockScope,
+      warehouseNames: branchWarehouseNames,
+      coveredByPendingPoCount,
       recommendations,
       aiSummary
     });

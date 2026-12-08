@@ -19,6 +19,9 @@ export default function AiPoModal({ isOpen, onClose, onGeneratePo }: AiPoModalPr
   const [loading, setLoading] = useState(false);
   const [recommendations, setRecommendations] = useState<any[]>([]);
   const [aiSummary, setAiSummary] = useState<string>("");
+  const [stockScope, setStockScope] = useState<'GLOBAL' | 'BRANCH_WAREHOUSE' | 'GLOBAL_FALLBACK'>('GLOBAL');
+  const [warehouseNames, setWarehouseNames] = useState<string[]>([]);
+  const [coveredByPendingPoCount, setCoveredByPendingPoCount] = useState<number>(0);
   const [selectedItems, setSelectedItems] = useState<Record<number, boolean>>({});
   const [customQuantities, setCustomQuantities] = useState<Record<number, number>>({});
 
@@ -43,6 +46,9 @@ export default function AiPoModal({ isOpen, onClose, onGeneratePo }: AiPoModalPr
       const list = res.data.recommendations || [];
       setRecommendations(list);
       setAiSummary(res.data.aiSummary || "");
+      setStockScope(res.data.stockScope || 'GLOBAL');
+      setWarehouseNames(res.data.warehouseNames || []);
+      setCoveredByPendingPoCount(res.data.coveredByPendingPoCount || 0);
 
       // Auto select all recommended items
       const initialSelected: Record<number, boolean> = {};
@@ -104,7 +110,7 @@ export default function AiPoModal({ isOpen, onClose, onGeneratePo }: AiPoModalPr
   const totalSelectedCount = recommendations.filter(item => selectedItems[item.productId]).length;
   const totalEstimatedCost = recommendations
     .filter(item => selectedItems[item.productId])
-    .reduce((sum, item) => sum + ((customQuantities[item.productId] || item.suggestedQty) * item.costPrice), 0);
+    .reduce((sum, item) => sum + Math.round((customQuantities[item.productId] ?? item.suggestedQty) * item.costPrice), 0);
 
   return (
     <div className="fixed inset-0 z-[110] flex items-center justify-center p-4">
@@ -196,6 +202,27 @@ export default function AiPoModal({ isOpen, onClose, onGeneratePo }: AiPoModalPr
         {/* Content Body */}
         <div className="p-8 overflow-y-auto flex-1 custom-scrollbar space-y-6">
 
+          {/* Info Badges: Stock Scope & On-Order Coverage */}
+          {(stockScope !== 'GLOBAL' || coveredByPendingPoCount > 0) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {stockScope === 'BRANCH_WAREHOUSE' && warehouseNames.length > 0 && (
+                <span className="px-3 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-bold text-emerald-300">
+                  Stok Gudang Cabang: {warehouseNames.join(', ')}
+                </span>
+              )}
+              {stockScope === 'GLOBAL_FALLBACK' && (
+                <span className="px-3 py-1 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[10px] font-bold text-amber-300">
+                  Info: Cabang ini belum terhubung ke gudang khusus — stok memakai total stok global
+                </span>
+              )}
+              {coveredByPendingPoCount > 0 && (
+                <span className="px-3 py-1 rounded-xl bg-sky-500/10 border border-sky-500/30 text-[10px] font-bold text-sky-300">
+                  {coveredByPendingPoCount} barang lainnya sudah tercakup PO yang sedang berjalan (tidak didobel)
+                </span>
+              )}
+            </div>
+          )}
+
           {/* AI Insights Card */}
           {aiSummary && (
             <div className="relative overflow-hidden rounded-2xl border border-indigo-500/30 bg-gradient-to-r from-indigo-950/50 via-slate-900/80 to-purple-950/50 p-5 shadow-xl">
@@ -283,25 +310,44 @@ export default function AiPoModal({ isOpen, onClose, onGeneratePo }: AiPoModalPr
                           </div>
                         </td>
                         <td className="p-4 text-center font-bold text-slate-300">
-                          {item.currentStock} <span className="text-[9px] text-slate-500 font-normal">{item.unit}</span>
+                          <div className={item.currentStock < 0 ? 'text-rose-400' : 'text-slate-300'} title={item.currentStock < 0 ? 'Stok minus dihitung 0 untuk kalkulasi kebutuhan PO' : undefined}>
+                            {item.currentStock} <span className="text-[9px] text-slate-500 font-normal">{item.baseUnit || item.unit}</span>
+                          </div>
+                          {item.currentStock < 0 && (
+                            <span className="block text-[8px] text-rose-400/80 font-semibold">
+                              (Perlu Opname • dihitung 0)
+                            </span>
+                          )}
+                          {(item.onOrderQty || 0) > 0 && (
+                            <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[9px] font-bold text-sky-300">
+                              + {item.onOrderQty} {item.purchaseUnit || item.unit} (PO)
+                            </span>
+                          )}
                         </td>
                         <td className="p-4 text-center font-medium text-slate-400">
-                          {item.minStock} <span className="text-[9px] text-slate-500 font-normal">{item.unit}</span>
+                          {item.minStock} <span className="text-[9px] text-slate-500 font-normal">{item.baseUnit || item.unit}</span>
                         </td>
                         <td className="p-4 text-center font-semibold text-slate-300">
-                          {item.avgDailySales} <span className="text-[9px] text-slate-500 font-normal">{item.unit}/hr</span>
+                          {item.avgDailySales} <span className="text-[9px] text-slate-500 font-normal">{item.baseUnit || item.unit}/hr</span>
                         </td>
                         <td className="p-4 text-center">
-                          <div className="flex items-center justify-center gap-1">
-                            <input
-                              type="number"
-                              step="any"
-                              value={currentQty}
-                              disabled={!isSelected}
-                              onChange={(e) => handleQtyChange(item.productId, parseFloat(e.target.value) || 0)}
-                              className="w-20 rounded-xl bg-slate-900 border border-indigo-500/40 px-2 py-1 text-center font-black text-indigo-300 text-xs focus:border-indigo-400 outline-none transition-all shadow-inner disabled:opacity-50"
-                            />
-                            <span className="text-[9px] font-bold text-slate-400">{item.unit}</span>
+                          <div className="flex flex-col items-center">
+                            <div className="flex items-center justify-center gap-1">
+                              <input
+                                type="number"
+                                step="any"
+                                value={currentQty}
+                                disabled={!isSelected}
+                                onChange={(e) => handleQtyChange(item.productId, parseFloat(e.target.value) || 0)}
+                                className="w-20 rounded-xl bg-slate-900 border border-indigo-500/40 px-2 py-1 text-center font-black text-indigo-300 text-xs focus:border-indigo-400 outline-none transition-all shadow-inner disabled:opacity-50"
+                              />
+                              <span className="text-[9px] font-bold text-slate-400">{item.purchaseUnit || item.unit}</span>
+                            </div>
+                            {(item.purchaseFactor || 1) > 1 && (
+                              <span className="text-[9px] text-slate-500 mt-0.5">
+                                1 {item.purchaseUnit || item.unit} = {item.purchaseFactor} {item.baseUnit}
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="p-4 text-right font-black text-white italic">
