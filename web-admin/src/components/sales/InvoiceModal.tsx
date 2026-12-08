@@ -45,9 +45,11 @@ export default function InvoiceModal({ isOpen, onClose, saleId }: { isOpen: bool
     const [sale, setSale] = useState<any>(null);
     const [loading, setLoading] = useState(true);
     const [customShippedDate, setCustomShippedDate] = useState<string>('');
+    const [printMode, setPrintMode] = useState<'INVOICE' | 'DP_RECEIPT'>('INVOICE');
 
     useEffect(() => {
         if (isOpen && saleId) {
+            setPrintMode('INVOICE');
             fetchSaleDetail();
         }
     }, [isOpen, saleId]);
@@ -98,7 +100,7 @@ export default function InvoiceModal({ isOpen, onClose, saleId }: { isOpen: bool
         printWindow.document.write(`
             <html>
                 <head>
-                    <title>Invoice - ${sale.invoiceNumber}</title>
+                    <title>${printMode === 'DP_RECEIPT' ? 'Kwitansi DP' : 'Invoice'} - ${sale.invoiceNumber}</title>
                     ${styles}
                     <style>
                         @page {
@@ -187,11 +189,33 @@ export default function InvoiceModal({ isOpen, onClose, saleId }: { isOpen: bool
 
             {/* Control Buttons - OUTSIDE printable area, always print:hidden */}
             <div id="invoice-controls" className="absolute top-8 right-8 flex items-center gap-3 z-[200] print:hidden">
+                {sale && Number(sale.paidAmount || 0) > 0 && Number(sale.paidAmount || 0) < Number(sale.totalAmount || 0) - 0.01 && (
+                    <div className="flex items-center bg-slate-900/90 border border-white/10 rounded-2xl p-1 shadow-lg">
+                        <button
+                            type="button"
+                            onClick={() => setPrintMode('INVOICE')}
+                            className={`px-3 py-2 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all ${
+                                printMode === 'INVOICE' ? 'bg-white text-slate-950' : 'text-slate-300 hover:text-white'
+                            }`}
+                        >
+                            Invoice Tagihan
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setPrintMode('DP_RECEIPT')}
+                            className={`px-3 py-2 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all ${
+                                printMode === 'DP_RECEIPT' ? 'bg-emerald-500 text-white' : 'text-slate-300 hover:text-white'
+                            }`}
+                        >
+                            Kwitansi DP
+                        </button>
+                    </div>
+                )}
                 <button
                     onClick={handlePrint}
                     className="flex items-center gap-2 px-5 py-3 bg-slate-950 hover:bg-slate-900 text-white rounded-2xl text-[10px] font-black uppercase tracking-widest transition-all shadow-lg active:scale-95 border border-white/10"
                 >
-                    <Printer className="h-4 w-4 stroke-[2.5px]" /> Cetak Invoice
+                    <Printer className="h-4 w-4 stroke-[2.5px]" /> {printMode === 'DP_RECEIPT' ? 'Cetak Kwitansi DP' : 'Cetak Invoice'}
                 </button>
                 <button
                     onClick={onClose}
@@ -248,6 +272,33 @@ export default function InvoiceModal({ isOpen, onClose, saleId }: { isOpen: bool
                                         </div>
                                     </div>
                                 </div>
+                                {(() => {
+                                    const totalAmt = parseFloat(sale.totalAmount || 0);
+                                    const paidAmt = parseFloat(sale.paidAmount || 0);
+                                    const isPaid = sale.status === 'PAID' || (paidAmt > 0 && paidAmt >= totalAmt - 0.01);
+                                    const isPartial = !isPaid && paidAmt > 0;
+                                    const isDpMode = printMode === 'DP_RECEIPT' && isPartial;
+                                    return (
+                                        <div className="text-left md:text-right space-y-1">
+                                            <div className="text-base md:text-lg print:text-base font-black uppercase tracking-widest text-slate-950 print:text-black">
+                                                {isDpMode ? 'KWITANSI / INVOICE DP' : 'INVOICE'}
+                                            </div>
+                                            {isPaid ? (
+                                                <span className="inline-block px-2.5 py-0.5 rounded-full text-[9px] print:text-[8px] font-black uppercase tracking-widest bg-emerald-100 text-emerald-700 border border-emerald-300 print:bg-white print:text-black print:border-black">
+                                                    LUNAS / PAID
+                                                </span>
+                                            ) : isPartial ? (
+                                                <span className="inline-block px-2.5 py-0.5 rounded-full text-[9px] print:text-[8px] font-black uppercase tracking-widest bg-amber-100 text-amber-800 border border-amber-300 print:bg-white print:text-black print:border-black">
+                                                    TERBAYAR SEBAGIAN (DP)
+                                                </span>
+                                            ) : sale.saleType === 'B2B' ? (
+                                                <span className="inline-block px-2.5 py-0.5 rounded-full text-[9px] print:text-[8px] font-black uppercase tracking-widest bg-rose-100 text-rose-700 border border-rose-300 print:bg-white print:text-black print:border-black">
+                                                    BELUM LUNAS / UNPAID
+                                                </span>
+                                            ) : null}
+                                        </div>
+                                    );
+                                })()}
                             </div>
 
                             {/* Header Section (Reorganized as requested) */}
@@ -398,12 +449,27 @@ export default function InvoiceModal({ isOpen, onClose, saleId }: { isOpen: bool
                             {/* Summary Totals */}
                             <div className="flex flex-col md:flex-row justify-between items-start gap-4 print:gap-3 relative z-10">
                                 <div className="flex-1 space-y-2.5 print:space-y-1 w-full">
-                                    <div className="space-y-1 print:space-y-0.5">
-                                        <h4 className="text-[9px] print:text-[8px] font-black text-slate-400 uppercase tracking-widest print:text-black/50">Terbilang</h4>
-                                        <p className="text-[10.5px] print:text-[9px] font-bold text-slate-900 italic bg-slate-50 border border-slate-100 rounded-xl p-2.5 print:p-1.5 leading-snug print:bg-white print:border-black/10 print:text-black">
-                                            "{formatTerbilang(sale.totalAmount)}"
-                                        </p>
-                                    </div>
+                                    {(() => {
+                                        const totalAmt = parseFloat(sale.totalAmount || 0);
+                                        const paidAmt = parseFloat(sale.paidAmount || 0);
+                                        const remainingDue = Math.max(0, Math.round((totalAmt - paidAmt) * 100) / 100);
+                                        const isPartial = paidAmt > 0 && remainingDue > 0.01;
+                                        const isDpReceipt = printMode === 'DP_RECEIPT' && isPartial;
+                                        const terbilangAmt = isDpReceipt ? paidAmt : (isPartial ? remainingDue : totalAmt);
+                                        const terbilangLabel = isDpReceipt
+                                            ? 'Terbilang (Uang Muka / DP Diterima)'
+                                            : isPartial
+                                            ? 'Terbilang (Sisa Tagihan)'
+                                            : 'Terbilang';
+                                        return (
+                                            <div className="space-y-1 print:space-y-0.5">
+                                                <h4 className="text-[9px] print:text-[8px] font-black text-slate-400 uppercase tracking-widest print:text-black/50">{terbilangLabel}</h4>
+                                                <p className="text-[10.5px] print:text-[9px] font-bold text-slate-900 italic bg-slate-50 border border-slate-100 rounded-xl p-2.5 print:p-1.5 leading-snug print:bg-white print:border-black/10 print:text-black">
+                                                    "{formatTerbilang(terbilangAmt)}"
+                                                </p>
+                                            </div>
+                                        );
+                                    })()}
                                     {sale.notes && (
                                         <div className="space-y-1 print:space-y-0.5 animate-in slide-in-from-top-2 duration-300">
                                             <h4 className="text-[9px] print:text-[8px] font-black text-slate-400 uppercase tracking-widest print:text-black/50">Catatan Transaksi</h4>
@@ -458,13 +524,63 @@ export default function InvoiceModal({ isOpen, onClose, saleId }: { isOpen: bool
                                         );
                                     })()}
                                     <div className="h-[1px] bg-slate-200 my-1 print:my-0.5 print:bg-black"></div>
-                                    <div className="p-3 px-4 print:p-1.5 print:px-3 bg-white border-2 border-slate-950 rounded-xl text-slate-950 shadow-sm print:border-black print:border-2">
-                                        <p className="text-[7.5px] font-black uppercase tracking-[0.2em] mb-0.5 print:text-black">Total Bersih</p>
-                                        <div className="flex justify-between items-end">
-                                            <span className="text-[9.5px] print:text-[8.5px] font-black opacity-50 print:text-black">Rp</span>
-                                            <span className="text-lg print:text-base font-black italic tracking-tighter print:text-black">{parseFloat(sale.totalAmount).toLocaleString('id-ID')}</span>
-                                        </div>
-                                    </div>
+                                    {(() => {
+                                        const totalAmt = parseFloat(sale.totalAmount || 0);
+                                        const paidAmt = parseFloat(sale.paidAmount || 0);
+                                        const remainingDue = Math.max(0, Math.round((totalAmt - paidAmt) * 100) / 100);
+                                        const hasPartialOrDp = paidAmt > 0 && remainingDue > 0.01;
+                                        const isDpReceipt = printMode === 'DP_RECEIPT' && hasPartialOrDp;
+
+                                        if (hasPartialOrDp) {
+                                            return (
+                                                <div className="space-y-1.5 print:space-y-1">
+                                                    <div className="flex justify-between items-center text-slate-700 text-[10px] print:text-[9px] font-black uppercase tracking-wider print:text-black">
+                                                        <span>Total Tagihan</span>
+                                                        <span>Rp {totalAmt.toLocaleString('id-ID')}</span>
+                                                    </div>
+                                                    {isDpReceipt ? (
+                                                        <>
+                                                            <div className="p-3 px-4 print:p-1.5 print:px-3 bg-emerald-50 border-2 border-emerald-700 rounded-xl text-emerald-950 shadow-sm print:bg-white print:border-black print:text-black">
+                                                                <p className="text-[7.5px] font-black uppercase tracking-[0.2em] mb-0.5 print:text-black">Uang Muka (DP) Diterima</p>
+                                                                <div className="flex justify-between items-end">
+                                                                    <span className="text-[9.5px] print:text-[8.5px] font-black opacity-60 print:text-black">Rp</span>
+                                                                    <span className="text-lg print:text-base font-black italic tracking-tighter print:text-black">{paidAmt.toLocaleString('id-ID')}</span>
+                                                                </div>
+                                                            </div>
+                                                            <div className="flex justify-between items-center text-slate-600 text-[9.5px] print:text-[8.5px] font-black uppercase tracking-wider print:text-black">
+                                                                <span>Sisa Pelunasan</span>
+                                                                <span>Rp {remainingDue.toLocaleString('id-ID')}</span>
+                                                            </div>
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <div className="flex justify-between items-center text-emerald-700 text-[10px] print:text-[9px] font-black uppercase tracking-wider print:text-black">
+                                                                <span>Uang Muka (DP) / Dibayar</span>
+                                                                <span>-Rp {paidAmt.toLocaleString('id-ID')}</span>
+                                                            </div>
+                                                            <div className="p-3 px-4 print:p-1.5 print:px-3 bg-white border-2 border-slate-950 rounded-xl text-slate-950 shadow-sm print:border-black print:border-2">
+                                                                <p className="text-[7.5px] font-black uppercase tracking-[0.2em] mb-0.5 print:text-black">Sisa Tagihan (Balance Due)</p>
+                                                                <div className="flex justify-between items-end">
+                                                                    <span className="text-[9.5px] print:text-[8.5px] font-black opacity-50 print:text-black">Rp</span>
+                                                                    <span className="text-lg print:text-base font-black italic tracking-tighter print:text-black">{remainingDue.toLocaleString('id-ID')}</span>
+                                                                </div>
+                                                            </div>
+                                                        </>
+                                                    )}
+                                                </div>
+                                            );
+                                        }
+
+                                        return (
+                                            <div className="p-3 px-4 print:p-1.5 print:px-3 bg-white border-2 border-slate-950 rounded-xl text-slate-950 shadow-sm print:border-black print:border-2">
+                                                <p className="text-[7.5px] font-black uppercase tracking-[0.2em] mb-0.5 print:text-black">Total Bersih</p>
+                                                <div className="flex justify-between items-end">
+                                                    <span className="text-[9.5px] print:text-[8.5px] font-black opacity-50 print:text-black">Rp</span>
+                                                    <span className="text-lg print:text-base font-black italic tracking-tighter print:text-black">{totalAmt.toLocaleString('id-ID')}</span>
+                                                </div>
+                                            </div>
+                                        );
+                                    })()}
                                 </div>
                             </div>
 

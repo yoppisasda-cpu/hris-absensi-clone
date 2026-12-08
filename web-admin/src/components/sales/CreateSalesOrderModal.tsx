@@ -4,11 +4,11 @@ import api from "@/lib/api";
 import toast from "react-hot-toast";
 
 const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat("id-ID", {
-        style: "currency",
-        currency: "IDR",
-        minimumFractionDigits: 0
-    }).format(amount);
+  return new Intl.NumberFormat("id-ID", {
+    style: "currency",
+    currency: "IDR",
+    minimumFractionDigits: 0
+  }).format(amount);
 };
 
 interface Props {
@@ -29,7 +29,7 @@ export default function CreateSalesOrderModal({ isOpen, onClose, onSuccess, orde
   const [loading, setLoading] = useState(false);
   const [customers, setCustomers] = useState<any[]>([]);
   const [products, setProducts] = useState<any[]>([]);
-  
+
   const [customerId, setCustomerId] = useState("");
   const [orderNumber, setOrderNumber] = useState("");
   const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
@@ -37,7 +37,10 @@ export default function CreateSalesOrderModal({ isOpen, onClose, onSuccess, orde
   const [taxRate, setTaxRate] = useState(0);
   const [taxPreset, setTaxPreset] = useState(0);
   const [customTaxRate, setCustomTaxRate] = useState("");
-  
+  const [dpAmount, setDpAmount] = useState<string>("");
+  const [dpPercent, setDpPercent] = useState<string>("");
+  const [dpSource, setDpSource] = useState<"AMOUNT" | "PERCENT">("AMOUNT");
+
   const [items, setItems] = useState<any[]>([]);
   const [selectedProduct, setSelectedProduct] = useState("");
   const [quantity, setQuantity] = useState("1");
@@ -57,7 +60,7 @@ export default function CreateSalesOrderModal({ isOpen, onClose, onSuccess, orde
       setCustomers(loadedCustomers);
       // Mendukung semua produk yang dapat dijual: FINISHED_GOOD, RAW_MATERIAL (Bahan Baku), dan WIP
       setProducts(prodRes.data || []);
-      
+
       if (orderId) {
         await fetchOrderDetails(loadedCustomers);
       }
@@ -77,6 +80,10 @@ export default function CreateSalesOrderModal({ isOpen, onClose, onSuccess, orde
       setDate(new Date(order.date).toISOString().split("T")[0]);
       setNotes(order.notes || "");
       setTaxRate(order.taxRate);
+      const loadedDp = Number(order.dpAmount || 0);
+      const loadedTotal = Number(order.totalAmount || 0);
+      setDpAmount(loadedDp > 0 ? String(loadedDp) : "");
+      setDpPercent(loadedDp > 0 && loadedTotal > 0 ? String(Math.round((loadedDp / loadedTotal) * 10000) / 100) : "");
       if ([0, 11, 12].includes(order.taxRate)) {
         setTaxPreset(order.taxRate);
       } else {
@@ -116,6 +123,8 @@ export default function CreateSalesOrderModal({ isOpen, onClose, onSuccess, orde
         setTaxRate(0);
         setTaxPreset(0);
         setCustomTaxRate("");
+        setDpAmount("");
+        setDpPercent("");
       }
     }
   }, [isOpen, orderId]);
@@ -228,7 +237,7 @@ export default function CreateSalesOrderModal({ isOpen, onClose, onSuccess, orde
   };
 
   const filteredProducts = products.filter(p => {
-    const matchesSearch = p.name.toLowerCase().includes(productSearch.toLowerCase()) || 
+    const matchesSearch = p.name.toLowerCase().includes(productSearch.toLowerCase()) ||
       (p.sku && p.sku.toLowerCase().includes(productSearch.toLowerCase()));
     const matchesType = productTypeFilter === 'ALL' || p.type === productTypeFilter;
     return matchesSearch && matchesType;
@@ -263,11 +272,12 @@ export default function CreateSalesOrderModal({ isOpen, onClose, onSuccess, orde
     if (!customerId || items.length === 0) return toast.error("Pilih pelanggan dan minimal 1 item");
     try {
       setLoading(true);
+      const parsedDp = Math.max(0, Math.min(parseFloat(dpAmount || "0") || 0, totalOrder));
       if (orderId) {
-        await api.put(`/sales/orders/${orderId}`, { customerId, orderNumber, date, notes, items, taxRate });
+        await api.put(`/sales/orders/${orderId}`, { customerId, orderNumber, date, notes, items, taxRate, dpAmount: parsedDp });
         toast.success("Pesanan B2B berhasil diperbarui!");
       } else {
-        await api.post("/sales/orders", { customerId, orderNumber, date, notes, items, taxRate });
+        await api.post("/sales/orders", { customerId, orderNumber, date, notes, items, taxRate, dpAmount: parsedDp });
         toast.success("Pesanan B2B berhasil dibuat!");
       }
       onSuccess();
@@ -282,6 +292,22 @@ export default function CreateSalesOrderModal({ isOpen, onClose, onSuccess, orde
   const subtotal = items.reduce((sum, item) => sum + item.total, 0);
   const taxAmount = Math.round((subtotal * taxRate / 100) * 100) / 100;
   const totalOrder = subtotal + taxAmount;
+
+  useEffect(() => {
+    if (totalOrder <= 0) return;
+    if (dpSource === "PERCENT" && dpPercent !== "") {
+      const pctVal = Math.max(0, Math.min(100, parseFloat(dpPercent) || 0));
+      setDpAmount(pctVal > 0 ? Math.round((totalOrder * pctVal) / 100).toString() : "");
+    } else if (dpSource === "AMOUNT" && dpAmount !== "") {
+      const num = parseFloat(dpAmount) || 0;
+      if (num > totalOrder) {
+        setDpAmount(Math.round(totalOrder).toString());
+        setDpPercent("100");
+      } else if (num > 0) {
+        setDpPercent(String(Math.round((num / totalOrder) * 10000) / 100));
+      }
+    }
+  }, [totalOrder]);
 
   const selectedProductObj = products.find(p => p.id.toString() === selectedProduct);
   const contractData = selectedProduct ? (activeContractItems[Number(selectedProduct)] || activeContractItems[selectedProduct as any]) : null;
@@ -310,7 +336,7 @@ export default function CreateSalesOrderModal({ isOpen, onClose, onSuccess, orde
 
         <div className="p-10 space-y-8 max-h-[80vh] overflow-y-auto no-scrollbar">
           <form id="salesOrderForm" onSubmit={handleSubmit} className="space-y-8">
-            
+
             {/* Header Info Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-8 bg-slate-950/40 p-8 rounded-[2.5rem] border border-white/5 shadow-inner">
               <div className="space-y-2">
@@ -383,20 +409,19 @@ export default function CreateSalesOrderModal({ isOpen, onClose, onSuccess, orde
                   <p className="text-[8px] text-slate-600 font-bold uppercase tracking-widest italic">Pilih sesuai kebutuhan customer — tidak semua transaksi dikenakan pajak</p>
                 </div>
               </div>
-              
+
               <div className="flex flex-wrap gap-3">
                 {TAX_OPTIONS.map(opt => (
                   <button
                     key={opt.value}
                     type="button"
                     onClick={() => handleTaxPresetChange(opt.value)}
-                    className={`px-5 py-2.5 rounded-xl text-[9px] font-black uppercase tracking-widest italic transition-all border ${
-                      taxPreset === opt.value
-                        ? opt.value === 0
-                          ? 'bg-slate-700 text-white border-slate-500'
-                          : 'bg-amber-500 text-white border-amber-400 shadow-lg shadow-amber-500/20'
-                        : 'bg-slate-950 text-slate-500 border-slate-800 hover:text-white hover:border-slate-600'
-                    }`}
+                    className={`px-5 py-2.5 rounded-xl text-[9px] font-black uppercase tracking-widest italic transition-all border ${taxPreset === opt.value
+                      ? opt.value === 0
+                        ? 'bg-slate-700 text-white border-slate-500'
+                        : 'bg-amber-500 text-white border-amber-400 shadow-lg shadow-amber-500/20'
+                      : 'bg-slate-950 text-slate-500 border-slate-800 hover:text-white hover:border-slate-600'
+                      }`}
                   >
                     {opt.label}
                   </button>
@@ -437,7 +462,7 @@ export default function CreateSalesOrderModal({ isOpen, onClose, onSuccess, orde
               <div className="flex items-center justify-between ml-1">
                 <h3 className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] italic">Manifest Breakdown</h3>
               </div>
-              
+
               <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-end bg-slate-950 p-6 rounded-[2rem] border border-white/5 shadow-inner">
                 <div className="md:col-span-6 space-y-2 relative">
                   <label className="text-[9px] font-black text-slate-600 uppercase tracking-widest italic ml-1">Module Mapping</label>
@@ -448,11 +473,11 @@ export default function CreateSalesOrderModal({ isOpen, onClose, onSuccess, orde
                       className="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-xs font-black italic text-white outline-none focus:border-indigo-500/50 uppercase text-left flex justify-between items-center"
                     >
                       <span>
-                        {selectedProduct 
+                        {selectedProduct
                           ? (() => {
-                              const p = products.find(prod => prod.id.toString() === selectedProduct);
-                              return p ? `${p.name.toUpperCase()} ${p.type === 'RAW_MATERIAL' ? '(BAHAN BAKU)' : ''}` : "-- PILIH PRODUK / BAHAN --";
-                            })()
+                            const p = products.find(prod => prod.id.toString() === selectedProduct);
+                            return p ? `${p.name.toUpperCase()} ${p.type === 'RAW_MATERIAL' ? '(BAHAN BAKU)' : ''}` : "-- PILIH PRODUK / BAHAN --";
+                          })()
                           : "-- PILIH PRODUK / BAHAN BAKU --"}
                       </span>
                       <Search className={`h-4 w-4 transition-transform ${isProductDropdownOpen ? 'rotate-180 text-indigo-400' : 'text-slate-600'}`} />
@@ -482,11 +507,10 @@ export default function CreateSalesOrderModal({ isOpen, onClose, onSuccess, orde
                                   e.stopPropagation();
                                   setProductTypeFilter(tab.value);
                                 }}
-                                className={`px-2.5 py-1 rounded-lg text-[8px] font-black uppercase tracking-wider transition-all ${
-                                  productTypeFilter === tab.value
-                                    ? 'bg-indigo-600 text-white shadow'
-                                    : 'bg-slate-900 text-slate-500 hover:text-slate-300'
-                                }`}
+                                className={`px-2.5 py-1 rounded-lg text-[8px] font-black uppercase tracking-wider transition-all ${productTypeFilter === tab.value
+                                  ? 'bg-indigo-600 text-white shadow'
+                                  : 'bg-slate-900 text-slate-500 hover:text-slate-300'
+                                  }`}
                               >
                                 {tab.label}
                               </button>
@@ -504,9 +528,8 @@ export default function CreateSalesOrderModal({ isOpen, onClose, onSuccess, orde
                                   key={p.id}
                                   type="button"
                                   onClick={() => handleProductSelect(p.id.toString())}
-                                  className={`w-full px-5 py-3 text-left group transition-all ${
-                                    contractItem ? 'bg-indigo-950/20 hover:bg-indigo-600/20' : 'hover:bg-indigo-500/10'
-                                  }`}
+                                  className={`w-full px-5 py-3 text-left group transition-all ${contractItem ? 'bg-indigo-950/20 hover:bg-indigo-600/20' : 'hover:bg-indigo-500/10'
+                                    }`}
                                 >
                                   <div className="flex justify-between items-center">
                                     <div className="flex items-center gap-2 flex-wrap">
@@ -606,8 +629,8 @@ export default function CreateSalesOrderModal({ isOpen, onClose, onSuccess, orde
                           <td className="px-8 py-5 text-center font-black text-slate-400 text-[11px]">
                             {item.quantity} <span className="text-[9px] text-slate-500 uppercase tracking-wider font-bold">{item.unit || ''}</span>
                           </td>
-                          <td className="px-8 py-5 text-right font-black text-slate-500 text-[11px] tracking-widest">{formatCurrency(item.price).replace("Rp","")}</td>
-                          <td className="px-8 py-5 text-right font-black text-white text-[11px] tracking-widest">{formatCurrency(item.total).replace("Rp","")}</td>
+                          <td className="px-8 py-5 text-right font-black text-slate-500 text-[11px] tracking-widest">{formatCurrency(item.price).replace("Rp", "")}</td>
+                          <td className="px-8 py-5 text-right font-black text-white text-[11px] tracking-widest">{formatCurrency(item.total).replace("Rp", "")}</td>
                           <td className="px-8 py-5 text-center">
                             <button type="button" onClick={() => removeItem(idx)} className="h-8 w-8 rounded-lg bg-rose-600/10 text-rose-500 flex items-center justify-center hover:bg-rose-600 hover:text-white transition-all border border-rose-500/20 active:scale-90">
                               <Trash2 className="w-4 h-4" />
@@ -632,6 +655,85 @@ export default function CreateSalesOrderModal({ isOpen, onClose, onSuccess, orde
                       <tr className="border-t border-white/10">
                         <td colSpan={3} className="px-8 py-5 text-right text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 italic">Total Tagihan</td>
                         <td className="px-8 py-5 text-right text-2xl font-black italic text-indigo-400 tracking-tighter">{formatCurrency(totalOrder)}</td>
+                        <td></td>
+                      </tr>
+                      <tr className="border-t border-white/5 bg-slate-900/40">
+                        <td colSpan={3} className="px-8 py-4 text-right">
+                          <div className="flex flex-col items-end gap-1.5">
+                            <span className="text-[9px] font-black uppercase tracking-[0.2em] text-emerald-400 italic">Rencana Uang Muka / DP (Opsional)</span>
+                            <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                              {[0, 30, 50].map((pct) => (
+                                <button
+                                  key={pct}
+                                  type="button"
+                                  onClick={() => {
+                                    if (pct === 0) {
+                                      setDpSource("AMOUNT");
+                                      setDpAmount("");
+                                      setDpPercent("");
+                                    } else {
+                                      setDpSource("PERCENT");
+                                      setDpPercent(String(pct));
+                                      setDpAmount(Math.round((totalOrder * pct) / 100).toString());
+                                    }
+                                  }}
+                                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-emerald-600/30 text-[9px] font-black text-slate-300 hover:text-emerald-300 border border-white/5 transition-all"
+                                >
+                                  {pct === 0 ? "Tanpa DP" : `${pct}%`}
+                                </button>
+                              ))}
+                              <div className="relative flex items-center">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max="100"
+                                  step="any"
+                                  placeholder="Custom"
+                                  value={dpPercent}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    setDpSource("PERCENT");
+                                    setDpPercent(raw);
+                                    if (raw === "") {
+                                      setDpAmount("");
+                                      return;
+                                    }
+                                    const pctVal = Math.max(0, Math.min(100, parseFloat(raw) || 0));
+                                    setDpAmount(pctVal > 0 ? Math.round((totalOrder * pctVal) / 100).toString() : "");
+                                  }}
+                                  className="w-20 text-right bg-slate-950 border border-emerald-500/30 rounded-lg pl-2 pr-6 py-1 text-[10px] font-black text-emerald-300 outline-none focus:border-emerald-400"
+                                />
+                                <span className="absolute right-2 text-[10px] font-black text-emerald-500 pointer-events-none">%</span>
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-8 py-4 text-right">
+                          <input
+                            type="number"
+                            min="0"
+                            max={totalOrder}
+                            placeholder="0"
+                            value={dpAmount}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              setDpSource("AMOUNT");
+                              setDpAmount(raw);
+                              const num = parseFloat(raw);
+                              if (!raw || isNaN(num) || num <= 0 || totalOrder <= 0) {
+                                setDpPercent("");
+                              } else {
+                                setDpPercent(String(Math.round((Math.min(num, totalOrder) / totalOrder) * 10000) / 100));
+                              }
+                            }}
+                            className="w-36 text-right bg-slate-950 border border-emerald-500/30 rounded-xl px-3 py-2 text-xs font-black text-emerald-400 outline-none focus:border-emerald-400"
+                          />
+                          {(parseFloat(dpAmount || "0") || 0) > 0 && (
+                            <div className="text-[9px] font-bold text-slate-400 mt-1">
+                              Sisa: {formatCurrency(Math.max(0, totalOrder - (parseFloat(dpAmount || "0") || 0)))}
+                            </div>
+                          )}
+                        </td>
                         <td></td>
                       </tr>
                     </tfoot>

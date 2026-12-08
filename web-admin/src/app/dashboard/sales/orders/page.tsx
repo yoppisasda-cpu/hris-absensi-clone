@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import DashboardLayout from "@/components/layout/DashboardLayout";
-import { Plus, Search, ChevronRight, CheckCircle, Package, Truck, FileText, ArrowRight, Pencil, Trash2, Printer, ArrowDown, ArrowUp, RotateCcw } from "lucide-react";
+import { Plus, Search, ChevronRight, CheckCircle, Package, Truck, FileText, ArrowRight, Pencil, Trash2, Printer, ArrowDown, ArrowUp, RotateCcw, X, Wallet } from "lucide-react";
 import { useFeatures } from "@/lib/FeatureContext";
 import api from "@/lib/api";
 import CreateSalesOrderModal from "@/components/sales/CreateSalesOrderModal";
@@ -34,6 +34,17 @@ export default function SalesOrdersPage() {
   const [isDeliveryNoteModalOpen, setIsDeliveryNoteModalOpen] = useState(false);
   const [sortOrder, setSortOrder] = useState<"desc" | "asc">("desc");
   const [searchQuery, setSearchQuery] = useState("");
+  const [accounts, setAccounts] = useState<any[]>([]);
+  const [convertingOrder, setConvertingOrder] = useState<any | null>(null);
+  const [convertSubmitting, setConvertSubmitting] = useState(false);
+  const [convertForm, setConvertForm] = useState({
+    dueDate: "",
+    dpAmount: "",
+    dpPercent: "",
+    dpPaymentMethod: "CASH_TRANSFER" as "CASH_TRANSFER" | "POTONG_DEPOSIT",
+    dpAccountId: "",
+    dpDate: new Date().toISOString().split("T")[0]
+  });
 
   const filteredOrders = orders.filter((order) => {
     if (!searchQuery) return true;
@@ -53,6 +64,23 @@ export default function SalesOrdersPage() {
   useEffect(() => {
     fetchOrders();
   }, [month, year]);
+
+  useEffect(() => {
+    fetchAccounts();
+  }, []);
+
+  const fetchAccounts = async () => {
+    try {
+      const res = await api.get("/finance/accounts");
+      const loaded = res.data || [];
+      setAccounts(loaded);
+      if (loaded.length > 0) {
+        setConvertForm((prev) => prev.dpAccountId ? prev : { ...prev, dpAccountId: loaded[0].id.toString() });
+      }
+    } catch (error) {
+      console.error("Failed to fetch financial accounts:", error);
+    }
+  };
 
   const fetchOrders = async () => {
     try {
@@ -77,25 +105,56 @@ export default function SalesOrdersPage() {
     }
   };
 
-  const handleConvertToInvoice = async (id: number) => {
+  const openConvertModal = (order: any) => {
     const defaultDate = new Date();
     defaultDate.setDate(defaultDate.getDate() + 30);
-    const defaultDateStr = defaultDate.toISOString().split('T')[0];
+    const defaultDateStr = defaultDate.toISOString().split("T")[0];
+    const plannedDp = Number(order.dpAmount || 0);
+    const totalAmt = Number(order.totalAmount || 0);
+    const custDeposit = Number(order.customerDepositBalance || 0);
 
-    const inputDate = prompt(
-      "Apakah Anda yakin ingin menagihkan pesanan ini? Stok akan terpotong secara otomatis.\n\n" +
-      "Silakan tentukan TANGGAL JATUH TEMPO untuk invoice ini (Format: YYYY-MM-DD):",
-      defaultDateStr
-    );
-    
-    if (inputDate === null) return; // Batal konversi
+    setConvertForm({
+      dueDate: defaultDateStr,
+      dpAmount: plannedDp > 0 ? Math.round(plannedDp).toString() : "",
+      dpPercent: plannedDp > 0 && totalAmt > 0 ? String(Math.round((plannedDp / totalAmt) * 10000) / 100) : "",
+      dpPaymentMethod: plannedDp > 0 && custDeposit >= plannedDp ? "POTONG_DEPOSIT" : "CASH_TRANSFER",
+      dpAccountId: accounts.length > 0 ? accounts[0].id.toString() : "",
+      dpDate: new Date().toISOString().split("T")[0]
+    });
+    fetchAccounts();
+    setConvertingOrder(order);
+  };
+
+  const handleConfirmConvertToInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!convertingOrder) return;
+    const parsedDp = Math.max(0, parseFloat(convertForm.dpAmount || "0") || 0);
+    if (parsedDp > convertingOrder.totalAmount + 0.01) {
+      return toast.error("Nominal DP tidak boleh melebihi total tagihan");
+    }
+    if (parsedDp > 0 && convertForm.dpPaymentMethod === "CASH_TRANSFER" && !convertForm.dpAccountId) {
+      return toast.error("Pilih akun Kas/Bank penerima DP");
+    }
+    if (parsedDp > 0 && convertForm.dpPaymentMethod === "POTONG_DEPOSIT" && parsedDp > Number(convertingOrder.customerDepositBalance || 0) + 0.01) {
+      return toast.error("Nominal DP melebihi saldo deposit customer");
+    }
 
     try {
-      const res = await api.post(`/sales/orders/${id}/convert`, { dueDate: inputDate });
+      setConvertSubmitting(true);
+      const res = await api.post(`/sales/orders/${convertingOrder.id}/convert`, {
+        dueDate: convertForm.dueDate,
+        dpAmount: parsedDp,
+        dpPaymentMethod: convertForm.dpPaymentMethod,
+        dpAccountId: parsedDp > 0 && convertForm.dpPaymentMethod === "CASH_TRANSFER" ? convertForm.dpAccountId : null,
+        dpDate: convertForm.dpDate
+      });
       toast.success(res.data.message || "Berhasil dikonversi ke Invoice");
+      setConvertingOrder(null);
       fetchOrders();
     } catch (error: any) {
       toast.error(error.response?.data?.error || "Gagal mengonversi pesanan");
+    } finally {
+      setConvertSubmitting(false);
     }
   };
 
@@ -261,8 +320,30 @@ export default function SalesOrdersPage() {
                       <td className="px-8 py-5 text-right">
                         <div className="font-black text-white text-[11px] tracking-widest">{formatCurrency(order.totalAmount)}</div>
                         {order.taxRate > 0 && (
-                          <div className="text-[10px] text-amber-500 font-bold mt-1.5">
+                          <div className="text-[10px] text-amber-500 font-bold mt-1">
                             PPN {order.taxRate}% (+{formatCurrency(order.taxAmount)})
+                          </div>
+                        )}
+                        {order.status !== 'INVOICED' && Number(order.dpAmount || 0) > 0 && (
+                          <div className="text-[10px] text-emerald-400 font-bold mt-1">
+                            Rencana DP: {formatCurrency(Number(order.dpAmount))}
+                          </div>
+                        )}
+                        {order.status === 'INVOICED' && order.saleSummary && (
+                          <div className="mt-1">
+                            {order.saleSummary.status === 'PAID' ? (
+                              <span className="inline-block px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[9px] font-black uppercase">
+                                Lunas
+                              </span>
+                            ) : Number(order.saleSummary.paidAmount || 0) > 0 ? (
+                              <span className="inline-block px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[9px] font-black">
+                                DP/Bayar: {formatCurrency(Number(order.saleSummary.paidAmount))} • Sisa {formatCurrency(Math.max(0, Number(order.saleSummary.totalAmount) - Number(order.saleSummary.paidAmount)))}
+                              </span>
+                            ) : (
+                              <span className="inline-block px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 text-[9px] font-black uppercase">
+                                Belum Bayar
+                              </span>
+                            )}
                           </div>
                         )}
                       </td>
@@ -379,9 +460,9 @@ export default function SalesOrdersPage() {
                           )}
                           {(order.status === 'SHIPPED' || order.status === 'APPROVED' || order.status === 'PREPARING') && (
                             <button
-                              onClick={() => handleConvertToInvoice(order.id)}
+                              onClick={() => openConvertModal(order)}
                               className="px-3.5 py-2 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 font-black rounded-xl text-[9px] uppercase tracking-widest flex items-center gap-1.5 transition-all border border-emerald-500/20 active:scale-95"
-                              title="Konversi ke Invoice & Potong Stok"
+                              title="Konversi ke Invoice (dengan opsi DP) & Potong Stok"
                             >
                               <span>Tagih</span>
                               <ArrowRight className="w-3.5 h-3.5 stroke-[3px]" />
@@ -468,6 +549,221 @@ export default function SalesOrdersPage() {
               orderId={selectedOrderId}
             />
         )}
+
+        {/* Modal Konversi ke Invoice & Pengaturan DP */}
+        {convertingOrder && (() => {
+          const total = Number(convertingOrder.totalAmount || 0);
+          const parsedDp = Math.max(0, parseFloat(convertForm.dpAmount || "0") || 0);
+          const sisa = Math.max(0, total - Math.min(parsedDp, total));
+          const custDeposit = Number(convertingOrder.customerDepositBalance || 0);
+
+          return (
+            <div className="fixed inset-0 z-[120] flex items-center justify-center p-4">
+              <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-md" onClick={() => !convertSubmitting && setConvertingOrder(null)} />
+              <div className="relative bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden text-white animate-in zoom-in-95 duration-200">
+                <div className="px-6 py-5 border-b border-slate-800 bg-slate-950/60 flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-black uppercase tracking-widest text-white">Konversi ke Invoice & DP</h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      {convertingOrder.orderNumber} • {convertingOrder.customer?.name}
+                    </p>
+                  </div>
+                  <button onClick={() => setConvertingOrder(null)} className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <form onSubmit={handleConfirmConvertToInvoice} className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+                  <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-between">
+                    <div>
+                      <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Total Tagihan PO</p>
+                      <p className="text-xl font-black text-white mt-0.5">{formatCurrency(total)}</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[10px] font-black uppercase tracking-widest text-amber-400">Sisa Piutang</p>
+                      <p className="text-xl font-black text-amber-300 mt-0.5">{formatCurrency(sisa)}</p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
+                      Tanggal Jatuh Tempo Invoice *
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={convertForm.dueDate}
+                      onChange={(e) => setConvertForm({ ...convertForm, dueDate: e.target.value })}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm font-bold text-white outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  {/* Section DP */}
+                  <div className="p-4 rounded-2xl bg-emerald-500/5 border border-emerald-500/20 space-y-3">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <label className="text-[10px] font-black uppercase tracking-widest text-emerald-400">
+                        Uang Muka / DP Diterima (Opsional)
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        {[
+                          { label: "0%", pct: 0 },
+                          { label: "30%", pct: 30 },
+                          { label: "50%", pct: 50 },
+                          { label: "100%", pct: 100 }
+                        ].map((opt) => (
+                          <button
+                            key={opt.pct}
+                            type="button"
+                            onClick={() => setConvertForm({
+                              ...convertForm,
+                              dpPercent: opt.pct === 0 ? "" : String(opt.pct),
+                              dpAmount: opt.pct === 0 ? "" : Math.round((total * opt.pct) / 100).toString()
+                            })}
+                            className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-emerald-600/30 border border-slate-700 text-[10px] font-black text-slate-300 hover:text-emerald-300 transition-all"
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="relative col-span-1">
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="any"
+                          placeholder="Persen"
+                          value={convertForm.dpPercent}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw === "") {
+                              setConvertForm({ ...convertForm, dpPercent: "", dpAmount: "" });
+                              return;
+                            }
+                            const pctVal = Math.max(0, Math.min(100, parseFloat(raw) || 0));
+                            setConvertForm({
+                              ...convertForm,
+                              dpPercent: raw,
+                              dpAmount: pctVal > 0 ? Math.round((total * pctVal) / 100).toString() : ""
+                            });
+                          }}
+                          className="w-full bg-slate-950 border border-emerald-500/30 rounded-xl pl-3 pr-7 py-2.5 text-base font-black text-emerald-300 outline-none focus:border-emerald-400 text-right"
+                        />
+                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-black text-emerald-500 pointer-events-none">%</span>
+                      </div>
+                      <input
+                        type="number"
+                        min="0"
+                        max={total}
+                        placeholder="Nominal Rp (0 jika tanpa DP)"
+                        value={convertForm.dpAmount}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const num = parseFloat(raw);
+                          const nextPct = (!raw || isNaN(num) || num <= 0 || total <= 0)
+                            ? ""
+                            : String(Math.round((Math.min(num, total) / total) * 10000) / 100);
+                          setConvertForm({ ...convertForm, dpAmount: raw, dpPercent: nextPct });
+                        }}
+                        className="col-span-2 w-full bg-slate-950 border border-emerald-500/30 rounded-xl px-4 py-2.5 text-base font-black text-emerald-300 outline-none focus:border-emerald-400"
+                      />
+                    </div>
+
+                    {parsedDp > 0 && (
+                      <div className="space-y-3 pt-2 border-t border-emerald-500/20">
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setConvertForm({ ...convertForm, dpPaymentMethod: "CASH_TRANSFER" })}
+                            className={`p-2.5 rounded-xl border text-left text-[11px] font-bold transition-all ${
+                              convertForm.dpPaymentMethod === "CASH_TRANSFER"
+                                ? "bg-emerald-600/20 border-emerald-500 text-emerald-300"
+                                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
+                            }`}
+                          >
+                            Transfer / Tunai (Kas/Bank)
+                          </button>
+                          <button
+                            type="button"
+                            disabled={custDeposit <= 0}
+                            onClick={() => setConvertForm({ ...convertForm, dpPaymentMethod: "POTONG_DEPOSIT" })}
+                            className={`p-2.5 rounded-xl border text-left text-[11px] font-bold transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
+                              convertForm.dpPaymentMethod === "POTONG_DEPOSIT"
+                                ? "bg-indigo-600/20 border-indigo-500 text-indigo-300"
+                                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
+                            }`}
+                          >
+                            <span className="flex items-center gap-1"><Wallet className="w-3.5 h-3.5" /> Potong Deposit</span>
+                            <span className="block text-[9px] font-normal text-slate-400 mt-0.5">
+                              Saldo: {formatCurrency(custDeposit)}
+                            </span>
+                          </button>
+                        </div>
+
+                        {convertForm.dpPaymentMethod === "CASH_TRANSFER" && (
+                          <div>
+                            <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1">
+                              Akun Kas / Bank Penerima DP *
+                            </label>
+                            <select
+                              required
+                              value={convertForm.dpAccountId}
+                              onChange={(e) => setConvertForm({ ...convertForm, dpAccountId: e.target.value })}
+                              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs font-bold text-white outline-none focus:border-emerald-500"
+                            >
+                              <option value="">-- Pilih Akun Kas / Bank --</option>
+                              {accounts.map((acc) => (
+                                <option key={acc.id} value={acc.id}>
+                                  {acc.name} (Saldo: {formatCurrency(Number(acc.balance || 0))})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+
+                        <div>
+                          <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1">
+                            Tanggal Pembayaran DP
+                          </label>
+                          <input
+                            type="date"
+                            value={convertForm.dpDate}
+                            onChange={(e) => setConvertForm({ ...convertForm, dpDate: e.target.value })}
+                            className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs font-bold text-white outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Stok barang akan terpotong otomatis saat dikonversi. Jika ada DP, status invoice otomatis menjadi <strong className="text-amber-300">Terbayar Sebagian (DP)</strong> atau <strong className="text-emerald-300">Lunas</strong>.
+                  </p>
+
+                  <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-800">
+                    <button
+                      type="button"
+                      disabled={convertSubmitting}
+                      onClick={() => setConvertingOrder(null)}
+                      className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={convertSubmitting}
+                      className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black uppercase tracking-wider text-white shadow-lg disabled:opacity-50"
+                    >
+                      {convertSubmitting ? "Memproses..." : "Terbitkan Invoice"}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     </DashboardLayout>
   );
