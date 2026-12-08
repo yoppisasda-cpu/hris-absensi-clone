@@ -629,6 +629,7 @@ export default function AddProductModal({ isOpen, onClose, onSuccess, product }:
                                     <option value="Galon">GALON</option>
                                     <option value="Tabung">TABUNG</option>
                                     <option value="Butir">BUTIR</option>
+                                    <option value="Ekor">EKOR</option>
                                     <option value="Karung">KARUNG</option>
                                     <option value="Jerigen">JERIGEN</option>
                                 </select>
@@ -664,6 +665,7 @@ export default function AddProductModal({ isOpen, onClose, onSuccess, product }:
                                     <option value="Galon">GALON</option>
                                     <option value="Tabung">TABUNG</option>
                                     <option value="Butir">BUTIR</option>
+                                    <option value="Ekor">EKOR</option>
                                     <option value="Karung">KARUNG</option>
                                     <option value="Jerigen">JERIGEN</option>
                                 </select>
