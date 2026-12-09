@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import DashboardLayout from "@/components/layout/DashboardLayout";
 import api from '@/lib/api';
-import { UserPlus, Mail, Briefcase, X, Save, Edit2, Search, FileText, Clock, Laptop, UserX, UserCheck, Trash2, Camera, ShieldCheck, Smartphone, Key } from 'lucide-react';
+import { UserPlus, Mail, Briefcase, X, Save, Edit2, Search, FileText, Clock, Laptop, UserX, UserCheck, Trash2, Camera, ShieldCheck, Smartphone, Key, CheckCircle2 } from 'lucide-react';
 import EmployeeDocumentsModal from '@/components/dashboard/EmployeeDocumentsModal';
 import EmployeeAssetsModal from '@/components/dashboard/EmployeeAssetsModal';
 
@@ -55,7 +55,10 @@ export default function EmployeesPage() {
     const [error, setError] = useState('');
     const [searchQuery, setSearchQuery] = useState('');
     const [showExpiringOnly, setShowExpiringOnly] = useState(false);
+    const [payrollFilter, setPayrollFilter] = useState<'all' | 'included' | 'excluded'>('all');
     const [activeTab, setActiveTab] = useState<'active' | 'inactive'>('active');
+
+    const isPayrollIncluded = (u: User) => u.includeInPayroll !== false;
 
     // State untuk Modal Form Tambah Karyawan Baru
     const [isEditMode, setIsEditMode] = useState(false);
@@ -388,6 +391,22 @@ export default function EmployeesPage() {
                             className="w-full sm:w-80 pl-12 pr-6 py-4 text-xs bg-white border border-slate-300 text-slate-950 rounded-[24px] focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all placeholder:text-slate-400 italic font-black"
                         />
                     </div>
+                    <select
+                        value={payrollFilter}
+                        onChange={(e) => setPayrollFilter(e.target.value as 'all' | 'included' | 'excluded')}
+                        className={`h-14 px-5 rounded-[24px] border text-[10px] font-black uppercase tracking-widest italic outline-none cursor-pointer transition-all ${
+                            payrollFilter === 'included'
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                : payrollFilter === 'excluded'
+                                ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                                : 'bg-slate-900/80 border-white/10 text-slate-300 hover:text-white'
+                        }`}
+                        title="Filter status masuk hitungan gaji (Payroll)"
+                    >
+                        <option value="all" className="bg-slate-900 text-white">HITUNG GAJI: SEMUA ({users.length})</option>
+                        <option value="included" className="bg-slate-900 text-emerald-300">✓ HITUNG GAJI ({users.filter(isPayrollIncluded).length})</option>
+                        <option value="excluded" className="bg-slate-900 text-slate-300">NON-PAYROLL ({users.filter(u => !isPayrollIncluded(u)).length})</option>
+                    </select>
                     <button
                         onClick={() => setShowExpiringOnly(!showExpiringOnly)}
                         className={`flex items-center justify-center gap-3 h-14 px-6 rounded-[24px] border transition-all ${showExpiringOnly
@@ -411,28 +430,39 @@ export default function EmployeesPage() {
                         <p className="text-lg font-black italic uppercase tracking-tighter mb-2">Terjadi Kesalahan</p>
                         <p className="text-xs font-bold uppercase tracking-widest opacity-70">{error}</p>
                     </div>
-                ) : users.filter(u => {
-                    const matchesSearch = u.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                        u.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                        (u.jobTitle || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-                        (u.division || '').toLowerCase().includes(searchQuery.toLowerCase());
+                ) : (() => {
+                    const filteredUsers = users.filter(u => {
+                        const matchesSearch = u.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                            u.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                            (u.jobTitle || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+                            (u.division || '').toLowerCase().includes(searchQuery.toLowerCase());
 
-                    if (!showExpiringOnly) return matchesSearch;
+                        if (!matchesSearch) return false;
+                        if (payrollFilter === 'included' && !isPayrollIncluded(u)) return false;
+                        if (payrollFilter === 'excluded' && isPayrollIncluded(u)) return false;
 
-                    if (!u.contractEndDate) return false;
-                    const expiryDate = new Date(u.contractEndDate);
-                    const today = new Date();
-                    const thirtyDaysLater = new Date();
-                    thirtyDaysLater.setDate(today.getDate() + 30);
+                        if (!showExpiringOnly) return true;
 
-                    return matchesSearch && expiryDate >= today && expiryDate <= thirtyDaysLater;
-                }).length === 0 ? (
-                    <div className="flex h-64 flex-col items-center justify-center p-6 text-center">
-                        <Search className="h-12 w-12 text-slate-800 mb-4" />
-                        <p className="text-xl font-black italic tracking-tighter text-slate-300 uppercase mb-1">Tidak ada hasil ditemukan</p>
-                        <p className="text-[10px] font-bold text-slate-600 uppercase tracking-widest">Tidak ada karyawan yang cocok dengan pencarian "{searchQuery}"</p>
-                    </div>
-                ) : (
+                        if (!u.contractEndDate) return false;
+                        const expiryDate = new Date(u.contractEndDate);
+                        const today = new Date();
+                        const thirtyDaysLater = new Date();
+                        thirtyDaysLater.setDate(today.getDate() + 30);
+
+                        return expiryDate >= today && expiryDate <= thirtyDaysLater;
+                    });
+
+                    if (filteredUsers.length === 0) {
+                        return (
+                            <div className="flex h-64 flex-col items-center justify-center p-6 text-center">
+                                <Search className="h-12 w-12 text-slate-800 mb-4" />
+                                <p className="text-xl font-black italic tracking-tighter text-slate-300 uppercase mb-1">Tidak ada hasil ditemukan</p>
+                                <p className="text-[10px] font-bold text-slate-600 uppercase tracking-widest">Tidak ada karyawan yang cocok dengan filter saat ini</p>
+                            </div>
+                        );
+                    }
+
+                    return (
                     <div className="overflow-x-auto">
                         <table className="w-full text-left text-sm">
                             <thead className="bg-[#050505] border-b border-slate-800 text-slate-500 uppercase text-[10px] font-black tracking-[0.2em]">
@@ -446,22 +476,7 @@ export default function EmployeesPage() {
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800 transition-all">
-                                {users.filter(u => {
-                                    const matchesSearch = u.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                                        u.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                                        (u.jobTitle || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-                                        (u.division || '').toLowerCase().includes(searchQuery.toLowerCase());
-
-                                    if (!showExpiringOnly) return matchesSearch;
-
-                                    if (!u.contractEndDate) return false;
-                                    const expiryDate = new Date(u.contractEndDate);
-                                    const today = new Date();
-                                    const thirtyDaysLater = new Date();
-                                    thirtyDaysLater.setDate(today.getDate() + 30);
-
-                                    return matchesSearch && expiryDate >= today && expiryDate <= thirtyDaysLater;
-                                }).map((user) => (
+                                {filteredUsers.map((user) => (
                                     <tr key={user.id} className="hover:bg-slate-800/50 transition-colors group">
                                         <td className="px-6 py-5">
                                             <div className="flex items-center gap-3">
@@ -502,15 +517,34 @@ export default function EmployeesPage() {
                                         </td>
                                         <td className="px-6 py-4 text-center">
                                             <div className="flex flex-col gap-1 items-center">
-                                         <span className="text-sm font-medium text-slate-700">Rp {(user.basicSalary || 0).toLocaleString('id-ID')}</span>
+                                                <span className="text-sm font-bold text-white">Rp {(user.basicSalary || 0).toLocaleString('id-ID')}</span>
                                                 <div className="flex flex-col text-[10px] items-center">
-                                                    <span className="text-green-600">Tj: Rp {(user.allowance || 0).toLocaleString('id-ID')}</span>
-                                                    <span className="text-orange-600">Mkn: Rp {(user.mealAllowance || 0).toLocaleString('id-ID')}</span>
-                                                    <span className="text-sky-600">Trns: Rp {(user.transportAllowance || 0).toLocaleString('id-ID')}</span>
+                                                    <span className="text-green-500">Tj: Rp {(user.allowance || 0).toLocaleString('id-ID')}</span>
+                                                    <span className="text-orange-400">Mkn: Rp {(user.mealAllowance || 0).toLocaleString('id-ID')}</span>
+                                                    <span className="text-sky-400">Trns: Rp {(user.transportAllowance || 0).toLocaleString('id-ID')}</span>
                                                 </div>
-                                                {user.includeInPayroll === false && (
-                                                    <span className="mt-1 inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-slate-200 text-slate-600 border border-slate-300">
+                                                {user.includeInPayroll === false ? (
+                                                    <span
+                                                        className="mt-1 inline-flex items-center px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-slate-800 text-slate-400 border border-slate-700"
+                                                        title="Centang Hitung Gaji (Masuk Payroll) nonaktif"
+                                                    >
                                                         Non-Payroll
+                                                    </span>
+                                                ) : (
+                                                    <span
+                                                        className={`mt-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border ${
+                                                            Number(user.basicSalary || 0) > 0
+                                                                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                                                                : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                                        }`}
+                                                        title={
+                                                            Number(user.basicSalary || 0) > 0
+                                                                ? 'Centang Hitung Gaji aktif — gaji ikut dihitung di Payroll'
+                                                                : 'Centang Hitung Gaji aktif, namun Gaji Pokok masih Rp 0'
+                                                        }
+                                                    >
+                                                        <CheckCircle2 className="h-3 w-3" />
+                                                        {Number(user.basicSalary || 0) > 0 ? 'Hitung Gaji' : 'Hitung Gaji (Rp 0)'}
                                                     </span>
                                                 )}
                                             </div>
@@ -641,7 +675,8 @@ export default function EmployeesPage() {
                             </tbody>
                         </table>
                     </div>
-                )}
+                    );
+                })()}
 
                 {/* Pagination Footer */}
                 {!isLoading && !error && users.length > 0 && (
@@ -653,7 +688,11 @@ export default function EmployeesPage() {
                                 (u.jobTitle || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
                                 (u.division || '').toLowerCase().includes(searchQuery.toLowerCase());
 
-                            if (!showExpiringOnly) return matchesSearch;
+                            if (!matchesSearch) return false;
+                            if (payrollFilter === 'included' && !isPayrollIncluded(u)) return false;
+                            if (payrollFilter === 'excluded' && isPayrollIncluded(u)) return false;
+
+                            if (!showExpiringOnly) return true;
 
                             if (!u.contractEndDate) return false;
                             const expiryDate = new Date(u.contractEndDate);
@@ -661,7 +700,7 @@ export default function EmployeesPage() {
                             const thirtyDaysLater = new Date();
                             thirtyDaysLater.setDate(today.getDate() + 30);
 
-                            return matchesSearch && expiryDate >= today && expiryDate <= thirtyDaysLater;
+                            return expiryDate >= today && expiryDate <= thirtyDaysLater;
                         }).length}</span> dari <span className="text-white italic">{users.length}</span> tim
                         </span>
                         <div className="flex gap-2">
