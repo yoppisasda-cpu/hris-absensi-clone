@@ -62,7 +62,14 @@ export default function PayrollPage() {
     const [employees, setEmployees] = useState<{ id: number, name: string, includeInPayroll?: boolean }[]>([]);
     const [branches, setBranches] = useState<{ id: number, name: string }[]>([]);
     const [selectedBranch, setSelectedBranch] = useState<string>('all');
-    
+    const [accounts, setAccounts] = useState<{ id: number; name: string; type: string; bankName?: string | null; balance: number }[]>([]);
+
+    // Modal Bayar Gaji (Pilih Rekening & Tanggal)
+    const [payingPayroll, setPayingPayroll] = useState<PayrollRecord | null>(null);
+    const [payAccountId, setPayAccountId] = useState<string>('');
+    const [payDate, setPayDate] = useState<string>(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date()));
+    const [isPaying, setIsPaying] = useState(false);
+
     // Manual Modal State
     const [isManualModalOpen, setIsManualModalOpen] = useState(false);
     const [manualForm, setManualForm] = useState({
@@ -77,18 +84,26 @@ export default function PayrollPage() {
 
     const fetchInitialData = async () => {
         try {
-            const [payrollRes, companyRes, userRes, branchRes] = await Promise.all([
+            const [payrollRes, companyRes, userRes, branchRes, accountsRes] = await Promise.all([
                 api.get(`/payroll?month=${selectedMonth}&year=${selectedYear}${selectedBranch !== 'all' ? `&branchId=${selectedBranch}` : ''}`),
                 api.get('/companies/my'),
                 api.get('/users?limit=1000'), // Ambil daftar karyawan untuk dropdown manual
-                api.get('/branches')
+                api.get('/branches'),
+                api.get('/finance/accounts').catch(() => ({ data: [] }))
             ]);
-            
+
             setPayrolls(payrollRes.data);
             setIsFinanceOnly(companyRes.data.modules === 'FINANCE');
             setCompanyInfo(companyRes.data);
             setEmployees(userRes.data);
             setBranches(branchRes.data);
+            const accList = Array.isArray(accountsRes.data) ? accountsRes.data : [];
+            setAccounts(accList);
+            const hasValidSelected = accList.some((a: any) => String(a.id) === String(payAccountId));
+            if ((!payAccountId || !hasValidSelected) && accList.length > 0) {
+                const defaultBank = accList.find((a: any) => a.type === 'BANK') || accList[0];
+                setPayAccountId(String(defaultBank.id));
+            }
             setError('');
         } catch (err: any) {
             console.error("Fetch Data Error:", err);
@@ -145,14 +160,14 @@ export default function PayrollPage() {
     const handleExportExcel = async () => {
         try {
             const response = await api.get('/payroll/export', {
-                params: { 
-                    month: selectedMonth, 
+                params: {
+                    month: selectedMonth,
                     year: selectedYear,
-                    branchId: selectedBranch !== 'all' ? selectedBranch : undefined 
+                    branchId: selectedBranch !== 'all' ? selectedBranch : undefined
                 },
                 responseType: 'blob',
             });
-            
+
             const url = window.URL.createObjectURL(new Blob([response.data]));
             const link = document.createElement('a');
             link.href = url;
@@ -167,12 +182,38 @@ export default function PayrollPage() {
         }
     };
 
-    const handlePay = async (id: number) => {
+    const openPayModal = (record: PayrollRecord) => {
+        setPayingPayroll(record);
+        if (!payAccountId && accounts.length > 0) {
+            const defaultBank = accounts.find(a => a.type === 'BANK') || accounts[0];
+            setPayAccountId(String(defaultBank.id));
+        }
+    };
+
+    const handleConfirmPay = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!payingPayroll) return;
+        if (accounts.length > 0 && Number(payingPayroll.netSalary || 0) > 0 && !payAccountId) {
+            alert('Silakan pilih rekening / akun kas sumber pembayaran.');
+            return;
+        }
+        setIsPaying(true);
         try {
-            await api.patch(`/payroll/${id}`, { status: 'PAID' });
-            setPayrolls(prev => prev.map(p => p.id === id ? { ...p, status: 'PAID' } : p));
+            await api.patch(`/payroll/${payingPayroll.id}`, {
+                status: 'PAID',
+                accountId: payAccountId ? Number(payAccountId) : undefined,
+                paymentDate: payDate
+            });
+            setPayrolls(prev => prev.map(p => p.id === payingPayroll.id ? { ...p, status: 'PAID' } : p));
+            setPayingPayroll(null);
+            // Refresh saldo akun kas/bank agar langsung ter-update untuk pembayaran berikutnya
+            api.get('/finance/accounts').then(res => {
+                if (Array.isArray(res.data)) setAccounts(res.data);
+            }).catch(() => { });
         } catch (err: any) {
-            alert('Gagal memproses pembayaran.');
+            alert(err.response?.data?.error || 'Gagal memproses pembayaran gaji.');
+        } finally {
+            setIsPaying(false);
         }
     };
 
@@ -402,16 +443,16 @@ export default function PayrollPage() {
                                                 >
                                                     <Printer className="h-4 w-4" />
                                                 </button>
-                                                 {p.status === 'DRAFT' ? (
-                                                     <button
-                                                         onClick={() => handlePay(p.id)}
-                                                         className="px-4 py-2 text-[10px] font-black italic uppercase tracking-widest text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-all shadow-lg shadow-indigo-500/20 border border-indigo-500/20 active:scale-95"
-                                                     >
-                                                         Bayar
-                                                     </button>
-                                                 ) : (
-                                                     <span className="text-[10px] font-black uppercase tracking-widest text-slate-700 italic">Selesai</span>
-                                                 )}
+                                                {p.status === 'DRAFT' ? (
+                                                    <button
+                                                        onClick={() => openPayModal(p)}
+                                                        className="px-4 py-2 text-[10px] font-black italic uppercase tracking-widest text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition-all shadow-lg shadow-indigo-500/20 border border-indigo-500/20 active:scale-95"
+                                                    >
+                                                        Bayar
+                                                    </button>
+                                                ) : (
+                                                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-700 italic">Selesai</span>
+                                                )}
                                             </div>
                                         </td>
                                     </tr>
@@ -435,12 +476,117 @@ export default function PayrollPage() {
                 </div>
             </div>
             {/* Paycheck Modal Standar Baru */}
-            <PaycheckModal 
+            <PaycheckModal
                 isOpen={isPaycheckOpen}
                 onClose={() => setIsPaycheckOpen(false)}
                 payroll={selectedPayroll}
                 company={companyInfo}
             />
+
+            {/* MODAL BAYAR GAJI (PILIH REKENING KAS / BANK) */}
+            {payingPayroll && (() => {
+                const selectedAcc = accounts.find(a => String(a.id) === String(payAccountId));
+                const payoutAmt = Math.max(0, Number(payingPayroll.netSalary || 0));
+                const isBalanceLow = selectedAcc && payoutAmt > 0 && Number(selectedAcc.balance || 0) < payoutAmt;
+                return (
+                    <div
+                        className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-[#050505]/80 backdrop-blur-xl animate-in fade-in duration-200"
+                        onClick={() => !isPaying && setPayingPayroll(null)}
+                    >
+                        <div
+                            className="bg-slate-900 rounded-[32px] border border-slate-700 shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200"
+                            onClick={e => e.stopPropagation()}
+                        >
+                            <div className="px-7 py-5 border-b border-white/5 flex items-center justify-between bg-slate-950/60">
+                                <div>
+                                    <h2 className="text-xs font-black uppercase tracking-[0.2em] text-emerald-400 italic">Pembayaran Gaji Karyawan</h2>
+                                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-1">
+                                        {payingPayroll.user.name} • Periode {payingPayroll.month}/{payingPayroll.year}
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    disabled={isPaying}
+                                    onClick={() => setPayingPayroll(null)}
+                                    className="h-8 w-8 rounded-xl bg-white/5 hover:bg-white/10 flex items-center justify-center border border-white/5 text-slate-400 hover:text-white transition-all"
+                                >
+                                    <X className="h-4 w-4" />
+                                </button>
+                            </div>
+
+                            <form onSubmit={handleConfirmPay} className="p-7 space-y-5">
+                                <div className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 flex items-center justify-between">
+                                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">Take-Home Pay</span>
+                                    <span className="text-xl font-black italic tracking-tighter text-emerald-400">
+                                        {formatCurrency(payoutAmt)}
+                                    </span>
+                                </div>
+
+                                {accounts.length > 0 && payoutAmt > 0 && (
+                                    <div>
+                                        <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">
+                                            Sumber Dana (Rekening Bank / Kas)
+                                        </label>
+                                        <select
+                                            required
+                                            value={payAccountId}
+                                            onChange={(e) => setPayAccountId(e.target.value)}
+                                            className="w-full bg-slate-950 border border-slate-700 rounded-xl py-3 px-4 text-sm font-bold text-white focus:ring-1 focus:ring-emerald-500 outline-none transition-all cursor-pointer"
+                                        >
+                                            <option value="">-- Pilih Akun Kas / Bank --</option>
+                                            {accounts.map(acc => (
+                                                <option key={acc.id} value={acc.id}>
+                                                    {acc.name}{acc.bankName ? ` (${acc.bankName})` : ''} — Saldo: {formatCurrency(Number(acc.balance || 0))}
+                                                </option>
+                                            ))}
+                                        </select>
+                                        {isBalanceLow && (
+                                            <p className="mt-2 text-[11px] font-bold text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
+                                                ⚠️ Saldo akun ini ({formatCurrency(Number(selectedAcc.balance || 0))}) lebih kecil dari nominal gaji yang dibayarkan.
+                                            </p>
+                                        )}
+                                    </div>
+                                )}
+
+                                <div>
+                                    <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">
+                                        Tanggal Pembayaran
+                                    </label>
+                                    <input
+                                        type="date"
+                                        required
+                                        value={payDate}
+                                        onChange={(e) => setPayDate(e.target.value)}
+                                        className="w-full bg-slate-950 border border-slate-700 rounded-xl py-3 px-4 text-sm font-bold text-white focus:ring-1 focus:ring-emerald-500 outline-none transition-all"
+                                    />
+                                </div>
+
+                                <p className="text-[11px] text-slate-400 leading-relaxed">
+                                    Status slip akan menjadi <strong className="text-emerald-400">TUNTAS (PAID)</strong>, otomatis tercatat di Pengeluaran (GAJI / PAYROLL), dan langsung memotong saldo rekening yang dipilih.
+                                </p>
+
+                                <div className="pt-3 flex gap-3 border-t border-white/5">
+                                    <button
+                                        type="button"
+                                        disabled={isPaying}
+                                        onClick={() => setPayingPayroll(null)}
+                                        className="flex-1 px-5 py-2.5 bg-white/5 border border-white/10 rounded-xl text-xs font-black uppercase tracking-widest text-slate-400 hover:text-white transition-all"
+                                    >
+                                        Batal
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={isPaying}
+                                        className="flex-1 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black uppercase tracking-widest transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 disabled:opacity-50 active:scale-95"
+                                    >
+                                        {isPaying ? 'Memproses...' : 'Bayar Gaji'}
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                );
+            })()}
 
             {/* MODAL INPUT MANUAL (Khusus Finance-Only) */}
             {isManualModalOpen && (
@@ -455,79 +601,79 @@ export default function PayrollPage() {
                                 <X className="h-4 w-4" />
                             </button>
                         </div>
-                        
+
                         <form onSubmit={handleManualSubmit} className="p-8 space-y-6">
                             <div>
                                 <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 italic">Daftar Karyawan</label>
-                                <select 
+                                <select
                                     required
                                     value={manualForm.userId}
-                                    onChange={(e) => setManualForm({...manualForm, userId: e.target.value})}
+                                    onChange={(e) => setManualForm({ ...manualForm, userId: e.target.value })}
                                     className="w-full bg-slate-950 border border-slate-800 rounded-xl py-3 px-4 text-sm text-white focus:ring-1 focus:ring-indigo-500 outline-none transition-all cursor-pointer"
                                 >
                                     <option value="">-- Pilih --</option>
                                     {employees.filter(emp => emp.includeInPayroll !== false).map(emp => <option key={emp.id} value={emp.id}>{emp.name}</option>)}
                                 </select>
                             </div>
-                            
+
                             <div className="grid grid-cols-2 gap-6">
                                 <div>
                                     <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 italic">Gaji Pokok</label>
-                                    <input 
+                                    <input
                                         type="number"
                                         required
                                         value={manualForm.basicSalary}
-                                        onChange={(e) => setManualForm({...manualForm, basicSalary: e.target.value})}
+                                        onChange={(e) => setManualForm({ ...manualForm, basicSalary: e.target.value })}
                                         className="w-full bg-slate-950 border border-slate-800 rounded-xl py-3 px-4 text-sm text-white focus:ring-1 focus:ring-indigo-500 outline-none transition-all"
                                         placeholder="0"
                                     />
                                 </div>
                                 <div>
                                     <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 italic">Tunjangan</label>
-                                    <input 
+                                    <input
                                         type="number"
                                         value={manualForm.allowance}
-                                        onChange={(e) => setManualForm({...manualForm, allowance: e.target.value})}
+                                        onChange={(e) => setManualForm({ ...manualForm, allowance: e.target.value })}
                                         className="w-full bg-slate-950 border border-slate-800 rounded-xl py-3 px-4 text-sm text-white focus:ring-1 focus:ring-indigo-500 outline-none transition-all"
                                         placeholder="0"
                                     />
                                 </div>
                                 <div>
                                     <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 italic">Uang Makan</label>
-                                    <input 
+                                    <input
                                         type="number"
                                         value={manualForm.mealAllowance}
-                                        onChange={(e) => setManualForm({...manualForm, mealAllowance: e.target.value})}
+                                        onChange={(e) => setManualForm({ ...manualForm, mealAllowance: e.target.value })}
                                         className="w-full bg-slate-950 border border-slate-800 rounded-xl py-3 px-4 text-sm text-white focus:ring-1 focus:ring-indigo-500 outline-none transition-all"
                                         placeholder="0"
                                     />
                                 </div>
                                 <div>
                                     <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 italic">Uang Transport</label>
-                                    <input 
+                                    <input
                                         type="number"
                                         value={manualForm.transportAllowance}
-                                        onChange={(e) => setManualForm({...manualForm, transportAllowance: e.target.value})}
+                                        onChange={(e) => setManualForm({ ...manualForm, transportAllowance: e.target.value })}
                                         className="w-full bg-slate-950 border border-slate-800 rounded-xl py-3 px-4 text-sm text-white focus:ring-1 focus:ring-sky-500 outline-none transition-all"
                                         placeholder="0"
                                     />
                                 </div>
                                 <div>
                                     <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 italic">Bonus / THR</label>
-                                    <input 
+                                    <input
                                         type="number"
                                         value={manualForm.bonusPay}
-                                        onChange={(e) => setManualForm({...manualForm, bonusPay: e.target.value})}
+                                        onChange={(e) => setManualForm({ ...manualForm, bonusPay: e.target.value })}
                                         className="w-full bg-slate-950 border border-slate-800 rounded-xl py-3 px-4 text-sm text-white focus:ring-1 focus:ring-indigo-500 outline-none transition-all"
                                         placeholder="0"
                                     />
                                 </div>
                                 <div className="col-span-2">
                                     <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 italic">Total Potongan (Absen/Pinjaman)</label>
-                                    <input 
+                                    <input
                                         type="number"
                                         value={manualForm.deductions}
-                                        onChange={(e) => setManualForm({...manualForm, deductions: e.target.value})}
+                                        onChange={(e) => setManualForm({ ...manualForm, deductions: e.target.value })}
                                         className="w-full bg-slate-950 border border-red-500/30 rounded-xl py-3 px-4 text-sm text-white focus:ring-1 focus:ring-red-500 outline-none transition-all"
                                         placeholder="0"
                                     />

@@ -8790,94 +8790,200 @@ app.get('/api/payroll/export', tenantMiddleware, async (req: Request, res: Respo
   }
 });
 
-// F3. Membayar gaji (Update Status)
+// F3. Membayar gaji (Update Status + Pilih Akun Kas/Bank + Potong Saldo Atomik)
 app.patch('/api/payroll/:id', tenantMiddleware, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).tenantId;
+    const tenantId = Number((req as any).tenantId);
     const userRole = (req as any).userRole;
-    const payrollId = parseInt(req.params.id as string);
-    const { status } = req.body;
+    const payrollId = Number(req.params.id);
+    const { status, accountId, paymentDate } = req.body;
 
-    if (status !== 'PAID') return res.status(400).json({ error: 'Status hanya bisa diubah ke PAID' });
+    if (!['ADMIN', 'SUPERADMIN', 'OWNER', 'HR', 'FINANCE', 'MANAGER'].includes(userRole)) {
+      return res.status(403).json({ error: 'Anda tidak memiliki izin untuk memproses pembayaran gaji.' });
+    }
+    if (!Number.isInteger(payrollId) || payrollId <= 0) {
+      return res.status(400).json({ error: 'ID payroll tidak valid.' });
+    }
+    if (status !== 'PAID') {
+      return res.status(400).json({ error: 'Status hanya bisa diubah ke PAID' });
+    }
 
-    const updatedPayroll = await prisma.payroll.update({
-      where: userRole === 'SUPERADMIN' ? { id: payrollId } : { id: payrollId, companyId: tenantId },
-      data: { status: 'PAID' }
+    // Parse tanggal pembayaran (default hari ini WIB)
+    let payDate = new Date();
+    if (paymentDate) {
+      const dateStr = String(paymentDate).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+        payDate = new Date(`${dateStr}T12:00:00+07:00`);
+        const resolved = !isNaN(payDate.getTime())
+          ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(payDate)
+          : '';
+        if (resolved !== dateStr) {
+          return res.status(400).json({ error: 'Tanggal pembayaran tidak valid.' });
+        }
+      } else {
+        payDate = new Date(dateStr);
+      }
+      if (isNaN(payDate.getTime())) {
+        return res.status(400).json({ error: 'Format tanggal pembayaran tidak valid.' });
+      }
+    }
+
+    const txResult = await prisma.$transaction(async (tx) => {
+      const existing = await tx.payroll.findFirst({
+        where: userRole === 'SUPERADMIN' ? { id: payrollId } : { id: payrollId, companyId: tenantId },
+        include: { user: { select: { name: true, branchId: true } } }
+      });
+
+      if (!existing) {
+        const err: any = new Error('Data slip gaji tidak ditemukan.');
+        err.statusCode = 404;
+        throw err;
+      }
+
+      if (existing.status === 'PAID') {
+        const err: any = new Error('Gaji karyawan ini sudah berstatus PAID / telah dibayarkan.');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const effectiveCompanyId = existing.companyId;
+
+      // Cek Tutup Buku (Period Closing) pada tanggal pembayaran
+      if (await isPeriodClosed(effectiveCompanyId, payDate)) {
+        const err: any = new Error('Periode buku pada tanggal pembayaran ini sudah ditutup. Tidak dapat mencatat pembayaran gaji.');
+        err.statusCode = 403;
+        throw err;
+      }
+
+      // Resolusi Akun Kas / Bank sumber pembayaran
+      let selectedAccount: any = null;
+      if (accountId !== undefined && accountId !== null && accountId !== '') {
+        const parsedAccId = Number(accountId);
+        if (!Number.isInteger(parsedAccId) || parsedAccId <= 0) {
+          const err: any = new Error('ID akun kas/bank tidak valid.');
+          err.statusCode = 400;
+          throw err;
+        }
+        selectedAccount = await tx.financialAccount.findFirst({
+          where: { id: parsedAccId, companyId: effectiveCompanyId }
+        });
+        if (!selectedAccount) {
+          const err: any = new Error('Akun kas/bank yang dipilih tidak ditemukan.');
+          err.statusCode = 400;
+          throw err;
+        }
+      } else {
+        // Fallback kompatibilitas: prioritaskan akun BANK lalu CASH
+        selectedAccount = await tx.financialAccount.findFirst({
+          where: { companyId: effectiveCompanyId },
+          orderBy: [{ type: 'asc' }, { id: 'asc' }]
+        });
+      }
+
+      // Atomic claim: mencegah race condition / double-pay bila 2 request bersamaan masuk
+      const claim = await tx.payroll.updateMany({
+        where: { id: existing.id, status: 'DRAFT' },
+        data: { status: 'PAID' }
+      });
+      if (claim.count === 0) {
+        const err: any = new Error('Gaji karyawan ini sudah berstatus PAID / sedang diproses.');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const updatedPayroll = await tx.payroll.findUnique({
+        where: { id: existing.id }
+      });
+      if (!updatedPayroll) {
+        const err: any = new Error('Data slip gaji tidak ditemukan setelah update.');
+        err.statusCode = 500;
+        throw err;
+      }
+
+      // JIKA ADA POTONGAN PINJAMAN, KURANGI SALDO PINJAMAN
+      if (updatedPayroll.loanDeduction > 0) {
+        const activeLoan = await tx.loan.findFirst({
+          where: { userId: updatedPayroll.userId, companyId: effectiveCompanyId, status: 'ACTIVE' }
+        });
+
+        if (activeLoan) {
+          const newRemaining = Math.max(0, activeLoan.remainingAmount - updatedPayroll.loanDeduction);
+          await tx.loan.update({
+            where: { id: activeLoan.id },
+            data: {
+              remainingAmount: newRemaining,
+              status: newRemaining <= 0 ? 'COMPLETED' : 'ACTIVE'
+            }
+          });
+        }
+      }
+
+      // --- SINKRONISASI KE FINANCE (AUTO-CREATE EXPENSE + POTONG SALDO AKUN ATOMIK) ---
+      const payoutAmount = Math.max(0, Number(updatedPayroll.netSalary || 0));
+      let createdExpense: any = null;
+      if (payoutAmount > 0) {
+        let category = await tx.expenseCategory.findFirst({
+          where: { name: 'GAJI / PAYROLL', companyId: effectiveCompanyId }
+        });
+
+        if (!category) {
+          category = await tx.expenseCategory.create({
+            data: {
+              name: 'GAJI / PAYROLL',
+              companyId: effectiveCompanyId,
+              type: 'OPERATIONAL'
+            }
+          });
+        }
+
+        createdExpense = await tx.expense.create({
+          data: {
+            companyId: effectiveCompanyId,
+            categoryId: category.id,
+            amount: payoutAmount,
+            paidAmount: payoutAmount,
+            date: payDate,
+            paidAt: payDate,
+            paidTo: existing.user?.name || `User ID ${updatedPayroll.userId}`,
+            branchId: existing.user?.branchId || null,
+            description: `Pembayaran Gaji Karyawan: ${existing.user?.name || 'User ID ' + updatedPayroll.userId} (Periode ${updatedPayroll.month}/${updatedPayroll.year})`,
+            status: 'PAID',
+            accountId: selectedAccount?.id || null
+          }
+        });
+
+        if (selectedAccount) {
+          await tx.financialAccount.update({
+            where: { id: selectedAccount.id },
+            data: { balance: { decrement: payoutAmount } }
+          });
+        }
+      }
+
+      return { updatedPayroll, selectedAccount, createdExpense, effectiveCompanyId };
     });
 
-    // JIKA ADA POTONGAN PINJAMAN, KURANGI SALDO PINJAMAN
-    if (updatedPayroll.loanDeduction > 0) {
-      const activeLoan = await prisma.loan.findFirst({
-        where: { userId: updatedPayroll.userId, companyId: tenantId, status: 'ACTIVE' }
-      });
+    res.json({
+      message: `Gaji berhasil dibayarkan${txResult.selectedAccount ? ` melalui ${txResult.selectedAccount.name}` : ''}.`,
+      updatedPayroll: txResult.updatedPayroll,
+      accountName: txResult.selectedAccount?.name || null
+    });
 
-      if (activeLoan) {
-        const newRemaining = Math.max(0, activeLoan.remainingAmount - updatedPayroll.loanDeduction);
-        await prisma.loan.update({
-          where: { id: activeLoan.id },
-          data: {
-            remainingAmount: newRemaining,
-            status: newRemaining <= 0 ? 'COMPLETED' : 'ACTIVE'
-          }
-        });
-      }
-    }
-
-    res.json({ message: 'Gaji berhasil dibayarkan.', updatedPayroll });
-
-    // --- SINKRONISASI KE FINANCE (AUTO-CREATE EXPENSE) ---
+    // TRIGGER NOTIFIKASI (non-blocking)
     try {
-      // 1. Cari atau buat kategori "GAJI / PAYROLL"
-      let category = await prisma.expenseCategory.findFirst({
-        where: { name: 'GAJI / PAYROLL', companyId: tenantId }
-      });
-
-      if (!category) {
-        category = await prisma.expenseCategory.create({
-          data: {
-            name: 'GAJI / PAYROLL',
-            companyId: tenantId,
-            type: 'OPERATIONAL'
-          }
-        });
-      }
-
-      // 2. Ambil Akun Kas Utama (Default yang pertama ditemukan jika tidak ada pilihan)
-      const defaultAccount = await (prisma as any).financialAccount.findFirst({
-        where: { companyId: tenantId }
-      });
-
-      // 3. Create Expense Record
-      const userName = await prisma.user.findUnique({ where: { id: updatedPayroll.userId }, select: { name: true } });
-      await prisma.expense.create({
-        data: {
-          companyId: tenantId,
-          categoryId: category.id,
-          amount: updatedPayroll.netSalary,
-          date: new Date(),
-          description: `Pembayaran Gaji Karyawan: ${userName?.name || 'User ID ' + updatedPayroll.userId} (Periode ${updatedPayroll.month}/${updatedPayroll.year})`,
-          status: 'PAID',
-          accountId: defaultAccount?.id || null
-        }
-      });
-
-      console.log(`[Finance Sync] Created Expense for Payroll ID ${updatedPayroll.id}`);
-    } catch (financeErr) {
-      console.error('[Finance Sync Error] Gagal mencatat pengeluaran gaji:', financeErr);
-      // Kita tidak return error di sini agar proses utama (update payroll) dianggap sukses
-    }
-
-    // TRIGGER NOTIFIKASI
-    if (status === 'PAID') {
       await sendNotification(
-        tenantId,
-        updatedPayroll.userId,
+        txResult.effectiveCompanyId,
+        txResult.updatedPayroll.userId,
         'Gaji Telah Dibayarkan 💰',
-        `Slip gaji Anda untuk bulan ${updatedPayroll.month}/${updatedPayroll.year} telah diterbitkan dan dibayarkan.`
+        `Slip gaji Anda untuk bulan ${txResult.updatedPayroll.month}/${txResult.updatedPayroll.year} telah diterbitkan dan dibayarkan.`
       );
+    } catch (notifErr) {
+      console.error('[Payroll Notif Error]:', notifErr);
     }
-  } catch (error) {
-    res.status(500).json({ error: 'Gagal memproses pembayaran gaji.' });
+  } catch (error: any) {
+    console.error('PAYROLL PAY ERROR:', error);
+    const statusCode = error?.statusCode || 500;
+    res.status(statusCode).json({ error: error?.message || 'Gagal memproses pembayaran gaji.' });
   }
 });
 
