@@ -8213,7 +8213,8 @@ function calculateBPJS(baseSalary: number, allowance: number, config: { kesehata
 }
 
 /**
- * Menghitung PPh 21 (Metode Progresif Bulanan Disederhanakan)
+ * Menghitung PPh 21 (Metode Progresif UU HPP Pasal 17, Bulanan Disederhanakan)
+ * Mendukung format status PTKP baik dengan '/' maupun '-' (mis. 'K/2' atau 'K-2', 'TK/1' atau 'TK-1')
  */
 function calculatePPh21(grossIncome: number, jhtjpEmp: number, taxStatus: string) {
   // 1. Biaya Jabatan (5%, max 500k/bulan)
@@ -8225,17 +8226,33 @@ function calculatePPh21(grossIncome: number, jhtjpEmp: number, taxStatus: string
   // 3. Setahunkan
   const netIncomeYear = netIncomeMonth * 12;
 
-  // 4. PTKP (Asumsi standar 2024)
-  let ptkp = 54000000; // TK/0
-  if (taxStatus === 'K/0') ptkp = 58500000;
-  else if (taxStatus === 'K/1') ptkp = 63000000;
-  else if (taxStatus === 'K/2') ptkp = 67500000;
-  else if (taxStatus === 'K/3') ptkp = 72000000;
+  // 4. Normalisasi Status PTKP (UU HPP / PMK 101/PMK.010/2016)
+  const normalizedStatus = String(taxStatus || 'TK/0')
+    .trim()
+    .toUpperCase()
+    .replace(/-/g, '/');
 
-  // 5. PKP (Penghasilan Kena Pajak)
-  const pkp = Math.max(0, netIncomeYear - ptkp);
+  const ptkpTable: Record<string, number> = {
+    'TK/0': 54000000,
+    'TK/1': 58500000,
+    'TK/2': 63000000,
+    'TK/3': 67500000,
+    'K/0': 58500000,
+    'K/1': 63000000,
+    'K/2': 67500000,
+    'K/3': 72000000,
+    'K/I/0': 112500000,
+    'K/I/1': 117000000,
+    'K/I/2': 121500000,
+    'K/I/3': 126000000,
+  };
+  const ptkp = ptkpTable[normalizedStatus] ?? 54000000;
 
-  // 6. Tarif Progresif
+  // 5. PKP (Penghasilan Kena Pajak — dibulatkan ke bawah ke ribuan penuh sesuai Pasal 17 ayat 4 UU PPh)
+  const rawPkp = Math.max(0, netIncomeYear - ptkp);
+  const pkp = Math.floor(rawPkp / 1000) * 1000;
+
+  // 6. Tarif Progresif UU HPP (5 lapisan)
   let taxYear = 0;
   let remainingPkp = pkp;
 
@@ -8258,9 +8275,16 @@ function calculatePPh21(grossIncome: number, jhtjpEmp: number, taxStatus: string
     remainingPkp -= lapis3;
   }
 
-  // Lapis 4: 30% (> 500jt)
+  // Lapis 4: 30% (500jt - 5M)
   if (remainingPkp > 0) {
-    taxYear += remainingPkp * 0.30;
+    const lapis4 = Math.min(remainingPkp, 4500000000);
+    taxYear += lapis4 * 0.30;
+    remainingPkp -= lapis4;
+  }
+
+  // Lapis 5: 35% (> 5M)
+  if (remainingPkp > 0) {
+    taxYear += remainingPkp * 0.35;
   }
 
   return Math.round(taxYear / 12);
@@ -8685,7 +8709,7 @@ app.get('/api/payroll', tenantMiddleware, async (req: Request, res: Response) =>
 
     const payrolls = await prisma.payroll.findMany({
       where: whereClause,
-      include: { user: { select: { name: true, email: true, branchId: true } } },
+      include: { user: { select: { name: true, email: true, branchId: true, taxStatus: true, isTaxable: true } } },
       orderBy: { netSalary: 'desc' }
     });
     res.json(payrolls);
@@ -9058,31 +9082,41 @@ app.get('/api/my-payroll', tenantMiddleware, async (req: Request, res: Response)
 
     console.log(`[GET /my-payroll] Fetching for User: ${userId}, Tenant: ${tenantId}`);
 
-    // Ambil semua payroll
-    const payrolls = await prisma.payroll.findMany({
-      where: {
-        userId: userId,
-        companyId: tenantId,
-        status: { in: ['PAID', 'DRAFT'] }
-      },
-      orderBy: [
-        { year: 'desc' },
-        { month: 'desc' }
-      ]
-    });
-
-    // Ambil semua bonus untuk bulan/tahun yang ada di payrolls tersebut
-    // untuk menampilkan detil (misal: "THR", "Bonus Proyek") di mobile.
-    const enrichedPayrolls = await Promise.all(payrolls.map(async (p) => {
-      const bonuses = await prisma.bonus.findMany({
+    // Ambil semua payroll beserta info user (termasuk status PTKP untuk tampilan slip di mobile)
+    const [payrolls, allBonuses] = await Promise.all([
+      prisma.payroll.findMany({
         where: {
           userId: userId,
           companyId: tenantId,
-          month: p.month,
-          year: p.year
+          status: { in: ['PAID', 'DRAFT'] }
+        },
+        include: {
+          user: { select: { name: true, email: true, taxStatus: true, isTaxable: true } }
+        },
+        orderBy: [
+          { year: 'desc' },
+          { month: 'desc' }
+        ]
+      }),
+      prisma.bonus.findMany({
+        where: {
+          userId: userId,
+          companyId: tenantId
         }
-      });
-      return { ...p, bonusDetails: bonuses };
+      })
+    ]);
+
+    const bonusesByPeriod = new Map<string, any[]>();
+    for (const b of allBonuses) {
+      const key = `${b.year}-${b.month}`;
+      const list = bonusesByPeriod.get(key);
+      if (list) list.push(b);
+      else bonusesByPeriod.set(key, [b]);
+    }
+
+    const enrichedPayrolls = payrolls.map((p) => ({
+      ...p,
+      bonusDetails: bonusesByPeriod.get(`${p.year}-${p.month}`) || []
     }));
 
     res.json(enrichedPayrolls);

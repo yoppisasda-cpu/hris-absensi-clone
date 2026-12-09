@@ -31,6 +31,21 @@ export default function PaycheckModal({ isOpen, onClose, payroll, company }: Pay
         "Juli", "Agustus", "September", "Oktober", "November", "Desember"
     ];
 
+    const normalizedTaxStatus = String(payroll.user?.taxStatus || 'TK/0')
+        .trim()
+        .toUpperCase()
+        .replace(/-/g, '/');
+
+    const getPtkpLabel = (status: string) => {
+        const parts = status.split('/');
+        const dependents = parts[parts.length - 1];
+        const isMarried = status.startsWith('K/');
+        if (/^\d+$/.test(dependents)) {
+            return `${status} (${isMarried ? 'Kawin' : 'Tdk Kawin'}, ${dependents} Tanggungan)`;
+        }
+        return status;
+    };
+
     return (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 print:p-0 print:bg-white print:static print:inset-auto">
             <div className="absolute inset-0 bg-[#050505]/95 backdrop-blur-xl print:hidden" onClick={onClose} />
@@ -113,9 +128,12 @@ export default function PaycheckModal({ isOpen, onClose, payroll, company }: Pay
                                     <h4 className="text-2xl font-black text-white italic tracking-tight">{payroll.user.name}</h4>
                                     <p className="text-[10px] font-bold text-indigo-400 uppercase tracking-widest mt-1">{payroll.user.email}</p>
                                 </div>
-                                <div className="flex items-center gap-4">
+                                <div className="flex flex-wrap items-center gap-3">
                                     <div className={`px-4 py-1.5 rounded-full text-[9px] font-black uppercase tracking-widest italic border ${payroll.status === 'PAID' ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' : 'bg-amber-500/10 text-amber-500 border-amber-500/20'}`}>
                                         Status: {payroll.status}
+                                    </div>
+                                    <div className="px-3.5 py-1.5 rounded-full text-[9px] font-black uppercase tracking-widest italic border bg-indigo-500/10 text-indigo-300 border-indigo-500/25 print:bg-white print:text-black print:border-slate-400">
+                                        {payroll.user?.isTaxable === false ? 'PTKP: Bebas Pajak' : `PTKP: ${getPtkpLabel(normalizedTaxStatus)}`}
                                     </div>
                                     <p className="text-[9px] font-black text-slate-600 italic uppercase tracking-widest">Commit: {new Date(payroll.updatedAt).toLocaleDateString('id-ID')}</p>
                                 </div>
@@ -219,15 +237,38 @@ export default function PaycheckModal({ isOpen, onClose, payroll, company }: Pay
                                             <span className="text-rose-500">- {formatCurrency(payroll.bpjsKetenagakerjaanDeduction)}</span>
                                         </div>
                                     )}
+                                    {Number(payroll.sickLeaveDeduction || 0) > 0 && (
+                                        <div className="flex justify-between items-center text-[11px] font-black uppercase tracking-widest pt-5">
+                                            <span className="text-rose-500/60 italic">Potongan Izin Sakit</span>
+                                            <span className="text-rose-500">- {formatCurrency(payroll.sickLeaveDeduction)}</span>
+                                        </div>
+                                    )}
                                     {payroll.pph21Deduction > 0 && (
                                         <div className="flex justify-between items-center text-[11px] font-black uppercase tracking-widest pt-5">
-                                            <span className="text-blue-400 italic font-black">Fiscal Taxation (PPh 21)</span>
+                                            <span className="text-blue-400 italic font-black">Fiscal Taxation (PPh 21 • {normalizedTaxStatus})</span>
                                             <span className="text-blue-500 underline decoration-blue-500/30">- {formatCurrency(payroll.pph21Deduction)}</span>
                                         </div>
                                     )}
                                 </div>
                             </div>
                         </div>
+
+                        {/* Tanggungan BPJS Perusahaan (Informational, tidak memotong Take-Home Pay) */}
+                        {Number(payroll.bpjsCompanyContribution || 0) > 0 && (
+                            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 px-8 py-5 rounded-3xl bg-indigo-500/10 border border-indigo-500/20 print:bg-slate-50 print:border-slate-300 print:rounded-none">
+                                <div>
+                                    <p className="text-[10px] font-black uppercase tracking-[0.2em] text-indigo-300 print:text-slate-700 italic">
+                                        Tanggungan BPJS Perusahaan (Non-Potongan)
+                                    </p>
+                                    <p className="text-[10px] text-slate-400 print:text-slate-600 mt-0.5">
+                                        Iuran BPJS Kesehatan (4%), JKK, JKM, JHT (3,7%) &amp; JP (2%) dibayarkan perusahaan — tidak memotong Take-Home Pay.
+                                    </p>
+                                </div>
+                                <span className="text-base font-black italic text-indigo-300 print:text-black shrink-0">
+                                    {formatCurrency(Number(payroll.bpjsCompanyContribution || 0))}
+                                </span>
+                            </div>
+                        )}
 
                         {/* TOTAL (Take Home Pay) */}
                         <div className="flex flex-col md:flex-row justify-between items-center gap-8 p-2 bg-white/5 border border-white/10 rounded-[3rem] print:rounded-none print:bg-white print:border-slate-950 print:p-8 shadow-2xl relative overflow-hidden group/total">
