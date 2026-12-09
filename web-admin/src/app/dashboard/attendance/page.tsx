@@ -3,11 +3,12 @@
 import { useEffect, useState } from 'react';
 import DashboardLayout from "@/components/layout/DashboardLayout";
 import api from '@/lib/api';
-import { FileSpreadsheet, Download, Calendar, User, Clock, Search, Smile, Meh, Frown, AlertCircle, TrendingUp, ShieldCheck, ShieldAlert, Shield, Printer, X } from 'lucide-react';
+import { FileSpreadsheet, Download, Calendar, User, Clock, Search, Smile, Meh, Frown, AlertCircle, TrendingUp, ShieldCheck, ShieldAlert, Shield, Printer, X, Plus, Pencil, Trash2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
 interface Attendance {
     id: number;
+    userId: number;
     clockIn: string;
     clockOut: string | null;
     lat: number | null;
@@ -41,6 +42,117 @@ export default function AttendancePage() {
     const [selectedDate, setSelectedDate] = useState<string>(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date()));
     const [exportMonth, setExportMonth] = useState<string>(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date()).substring(0, 7));
     const [isExportingMonth, setIsExportingMonth] = useState(false);
+
+    // Manual / Edit Attendance Modal State
+    const [employees, setEmployees] = useState<{ id: number; name: string; email: string }[]>([]);
+    const [isManualModalOpen, setIsManualModalOpen] = useState(false);
+    const [editingAttendance, setEditingAttendance] = useState<Attendance | null>(null);
+    const [isSubmittingManual, setIsSubmittingManual] = useState(false);
+    const [manualForm, setManualForm] = useState({
+        userId: '',
+        date: '',
+        clockInTime: '08:00',
+        clockOutTime: '17:00',
+        status: 'PRESENT' as 'PRESENT' | 'LATE'
+    });
+
+    const getJakartaDateStr = (iso: string) =>
+        new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date(iso));
+
+    const getJakartaTimeStr = (iso: string) => {
+        const parts = new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'Asia/Jakarta',
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23'
+        }).format(new Date(iso));
+        return parts.replace('.', ':');
+    };
+
+    const fetchEmployees = async () => {
+        try {
+            const res = await api.get('/users?limit=1000');
+            const list = Array.isArray(res.data) ? res.data : (res.data?.users || []);
+            list.sort((a: any, b: any) => String(a.name || '').localeCompare(String(b.name || '')));
+            setEmployees(list);
+        } catch (err) {
+            console.error('Gagal memuat daftar karyawan:', err);
+        }
+    };
+
+    useEffect(() => {
+        fetchEmployees();
+    }, []);
+
+    const openCreateManualModal = () => {
+        setEditingAttendance(null);
+        setManualForm({
+            userId: '',
+            date: selectedDate,
+            clockInTime: '08:00',
+            clockOutTime: '17:00',
+            status: 'PRESENT'
+        });
+        setIsManualModalOpen(true);
+    };
+
+    const openEditModal = (att: Attendance) => {
+        setEditingAttendance(att);
+        setManualForm({
+            userId: String(att.userId),
+            date: getJakartaDateStr(att.clockIn),
+            clockInTime: getJakartaTimeStr(att.clockIn),
+            clockOutTime: att.clockOut ? getJakartaTimeStr(att.clockOut) : '',
+            status: att.status === 'LATE' ? 'LATE' : 'PRESENT'
+        });
+        setIsManualModalOpen(true);
+    };
+
+    const handleManualSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setIsSubmittingManual(true);
+        try {
+            if (editingAttendance) {
+                await api.put(`/attendance/${editingAttendance.id}`, {
+                    date: manualForm.date,
+                    clockInTime: manualForm.clockInTime,
+                    clockOutTime: manualForm.clockOutTime || null,
+                    status: manualForm.status
+                });
+                alert('Data absensi berhasil diperbarui!');
+            } else {
+                await api.post('/attendance/manual', {
+                    userId: Number(manualForm.userId),
+                    date: manualForm.date,
+                    clockInTime: manualForm.clockInTime,
+                    clockOutTime: manualForm.clockOutTime || null,
+                    status: manualForm.status
+                });
+                alert('Absensi manual berhasil disimpan!');
+            }
+            setIsManualModalOpen(false);
+            setEditingAttendance(null);
+            if (manualForm.date && manualForm.date !== selectedDate) {
+                setSelectedDate(manualForm.date);
+            } else {
+                fetchAttendances(selectedDate);
+            }
+        } catch (err: any) {
+            alert(err.response?.data?.error || 'Gagal menyimpan absensi.');
+        } finally {
+            setIsSubmittingManual(false);
+        }
+    };
+
+    const handleDeleteAttendance = async (att: Attendance) => {
+        if (!confirm(`Hapus data absensi ${att.user.name} pada ${formatDate(att.clockIn)}?`)) return;
+        try {
+            await api.delete(`/attendance/${att.id}`);
+            fetchAttendances(selectedDate);
+        } catch (err: any) {
+            alert(err.response?.data?.error || 'Gagal menghapus data absensi.');
+        }
+    };
 
     const fetchAttendances = async (date: string) => {
         try {
@@ -279,6 +391,13 @@ export default function AttendancePage() {
                         />
                     </div>
                     <button
+                        onClick={openCreateManualModal}
+                        className="flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-bold text-white hover:bg-indigo-500 transition shadow-lg shadow-indigo-500/20"
+                    >
+                        <Plus className="h-4 w-4" />
+                        Absen Manual
+                    </button>
+                    <button
                         onClick={() => window.print()}
                         className="flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 transition"
                     >
@@ -372,6 +491,7 @@ export default function AttendancePage() {
                                     <th className="px-4 py-5 text-center">Clock-Out</th>
                                     <th className="px-4 py-5 text-center">Mood</th>
                                     <th className="px-4 py-5 text-center">Status</th>
+                                    <th className="px-4 py-5 text-center print:hidden">Aksi</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800 transition-all">
@@ -405,7 +525,11 @@ export default function AttendancePage() {
                                             )}
                                         </td>
                                         <td className="px-2 py-4 text-center">
-                                            {att.deviceId ? (
+                                            {att.deviceId === 'MANUAL_ADMIN' ? (
+                                                <span className="inline-flex items-center gap-0.5 text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-full text-[8px] font-black border border-amber-500/30 uppercase tracking-wider">
+                                                    MANUAL
+                                                </span>
+                                            ) : att.deviceId ? (
                                                 <div className="flex flex-col items-center gap-0.5">
                                                     {att.isSuspicious ? (
                                                         <span className="inline-flex items-center gap-0.5 text-red-700 bg-red-100 px-1.5 py-0.5 rounded-full text-[8px] font-black border border-red-200">
@@ -494,9 +618,32 @@ export default function AttendancePage() {
                                             {!att.mood && <span className="text-slate-300">-</span>}
                                         </td>
                                         <td className="px-6 py-4 text-center">
-                                            <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${att.clockOut ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'}`}>
-                                                {att.clockOut ? 'Lengkap' : 'Active'}
-                                            </span>
+                                            <div className="flex flex-col items-center gap-1">
+                                                <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold ${att.status === 'LATE' ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                                                    {att.status === 'LATE' ? 'Terlambat' : 'Hadir'}
+                                                </span>
+                                                <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${att.clockOut ? 'bg-slate-800 text-slate-300' : 'bg-yellow-100 text-yellow-800'}`}>
+                                                    {att.clockOut ? 'Lengkap' : 'Active'}
+                                                </span>
+                                            </div>
+                                        </td>
+                                        <td className="px-4 py-4 text-center print:hidden">
+                                            <div className="flex items-center justify-center gap-1.5">
+                                                <button
+                                                    onClick={() => openEditModal(att)}
+                                                    className="p-2 rounded-lg bg-indigo-500/10 text-indigo-400 hover:bg-indigo-500/20 border border-indigo-500/20 transition"
+                                                    title="Edit / Koreksi Absensi"
+                                                >
+                                                    <Pencil className="h-3.5 w-3.5" />
+                                                </button>
+                                                <button
+                                                    onClick={() => handleDeleteAttendance(att)}
+                                                    className="p-2 rounded-lg bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 border border-rose-500/20 transition"
+                                                    title="Hapus Absensi"
+                                                >
+                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                </button>
+                                            </div>
                                         </td>
                                     </tr>
                                 ))}
@@ -506,6 +653,153 @@ export default function AttendancePage() {
                 )}
             </div>
         </div>
+
+            {/* Modal Input / Koreksi Absensi Manual */}
+            {isManualModalOpen && (
+                <div
+                    role="dialog"
+                    className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#050505]/80 backdrop-blur-xl"
+                    onClick={() => !isSubmittingManual && setIsManualModalOpen(false)}
+                >
+                    <div
+                        className="relative max-w-md w-full bg-slate-900 rounded-[28px] border border-slate-700 overflow-hidden shadow-2xl"
+                        onClick={e => e.stopPropagation()}
+                    >
+                        <div className="p-6 bg-slate-950/60 border-b border-white/5 flex justify-between items-center">
+                            <div>
+                                <h3 className="text-sm font-black uppercase tracking-widest text-white">
+                                    {editingAttendance ? 'Koreksi Absensi Karyawan' : 'Input Absensi Manual'}
+                                </h3>
+                                <p className="text-[11px] text-slate-400 mt-0.5">
+                                    {editingAttendance ? editingAttendance.user.name : 'Untuk karyawan yang lupa clock-in / clock-out'}
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setIsManualModalOpen(false)}
+                                disabled={isSubmittingManual}
+                                className="h-8 w-8 rounded-xl bg-white/5 hover:bg-white/10 flex items-center justify-center transition border border-white/5 text-slate-400 hover:text-white"
+                            >
+                                <X className="h-4 w-4" />
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleManualSubmit} className="p-6 space-y-4">
+                            {!editingAttendance && (
+                                <div>
+                                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
+                                        Karyawan
+                                    </label>
+                                    <select
+                                        required
+                                        value={manualForm.userId}
+                                        onChange={(e) => setManualForm({ ...manualForm, userId: e.target.value })}
+                                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                                    >
+                                        <option value="">-- Pilih Karyawan --</option>
+                                        {employees.map((emp) => (
+                                            <option key={emp.id} value={emp.id}>
+                                                {emp.name} ({emp.email})
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            )}
+
+                            <div>
+                                <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
+                                    Tanggal Kehadiran
+                                </label>
+                                <input
+                                    type="date"
+                                    required
+                                    value={manualForm.date}
+                                    onChange={(e) => setManualForm({ ...manualForm, date: e.target.value })}
+                                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                                />
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-3">
+                                <div>
+                                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
+                                        Jam Masuk (WIB)
+                                    </label>
+                                    <input
+                                        type="time"
+                                        required
+                                        value={manualForm.clockInTime}
+                                        onChange={(e) => setManualForm({ ...manualForm, clockInTime: e.target.value })}
+                                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
+                                        Jam Keluar (Opsional)
+                                    </label>
+                                    <input
+                                        type="time"
+                                        value={manualForm.clockOutTime}
+                                        onChange={(e) => setManualForm({ ...manualForm, clockOutTime: e.target.value })}
+                                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                                    />
+                                </div>
+                            </div>
+
+                            <div>
+                                <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
+                                    Status Presensi
+                                </label>
+                                <div className="grid grid-cols-2 gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setManualForm({ ...manualForm, status: 'PRESENT' })}
+                                        className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition ${
+                                            manualForm.status === 'PRESENT'
+                                                ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
+                                                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                                        }`}
+                                    >
+                                        Hadir (Tepat Waktu)
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setManualForm({ ...manualForm, status: 'LATE' })}
+                                        className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition ${
+                                            manualForm.status === 'LATE'
+                                                ? 'bg-rose-500/20 border-rose-500 text-rose-300'
+                                                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                                        }`}
+                                    >
+                                        Terlambat
+                                    </button>
+                                </div>
+                            </div>
+
+                            <p className="text-[11px] text-slate-400 bg-slate-950/70 border border-slate-800 rounded-xl p-3 leading-relaxed">
+                                Setelah menyimpan koreksi absensi, klik <strong className="text-indigo-400">Hitung Gaji</strong> ulang di menu <strong>Penggajian (Payroll)</strong> agar jumlah kehadiran &amp; potongan otomatis diperbarui.
+                            </p>
+
+                            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                                <button
+                                    type="button"
+                                    disabled={isSubmittingManual}
+                                    onClick={() => setIsManualModalOpen(false)}
+                                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300 transition"
+                                >
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={isSubmittingManual}
+                                    className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-black uppercase tracking-wider text-white transition disabled:opacity-50"
+                                >
+                                    {isSubmittingManual ? 'Menyimpan...' : editingAttendance ? 'Simpan Perubahan' : 'Simpan Absensi'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
 
             {/* Modal Foto Selfie */}
             {selectedPhoto && (

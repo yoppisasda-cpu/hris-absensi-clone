@@ -6678,6 +6678,289 @@ app.get('/api/attendance', tenantMiddleware, async (req: Request, res: Response)
   }
 });
 
+// C1.2. Admin/HR Input Absensi Manual (untuk karyawan lupa absen)
+app.post('/api/attendance/manual', tenantMiddleware, async (req: Request, res: Response) => {
+  try {
+    const tenantId = Number((req as any).tenantId);
+    const actorUserId = Number((req as any).userId) || null;
+    const userRole = (req as any).userRole;
+
+    if (!['ADMIN', 'SUPERADMIN', 'OWNER', 'HR', 'MANAGER', 'FINANCE'].includes(userRole)) {
+      return res.status(403).json({ error: 'Anda tidak memiliki izin untuk menginput absensi manual.' });
+    }
+
+    const { userId, date, clockInTime, clockOutTime, status } = req.body;
+    const targetUserId = Number(userId);
+    if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+      return res.status(400).json({ error: 'Karyawan wajib dipilih.' });
+    }
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
+      return res.status(400).json({ error: 'Format tanggal tidak valid (YYYY-MM-DD).' });
+    }
+    if (!clockInTime || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(clockInTime))) {
+      return res.status(400).json({ error: 'Format jam masuk tidak valid (HH:mm, 00:00–23:59).' });
+    }
+    if (clockOutTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(clockOutTime))) {
+      return res.status(400).json({ error: 'Format jam keluar tidak valid (HH:mm, 00:00–23:59).' });
+    }
+
+    const normalizedStatus = status === 'LATE' ? 'LATE' : 'PRESENT';
+
+    const targetUser = await prisma.user.findFirst({
+      where: { id: targetUserId, companyId: tenantId },
+      include: { shift: true }
+    });
+    if (!targetUser) {
+      return res.status(404).json({ error: 'Karyawan tidak ditemukan di perusahaan ini.' });
+    }
+
+    const clockInDate = new Date(`${date}T${clockInTime}:00+07:00`);
+    const resolvedJakartaDate = !isNaN(clockInDate.getTime())
+      ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(clockInDate)
+      : '';
+    if (isNaN(clockInDate.getTime()) || resolvedJakartaDate !== date) {
+      return res.status(400).json({ error: 'Tanggal atau jam masuk tidak valid.' });
+    }
+
+    let clockOutDate: Date | null = null;
+    if (clockOutTime) {
+      clockOutDate = new Date(`${date}T${clockOutTime}:00+07:00`);
+      if (isNaN(clockOutDate.getTime())) {
+        return res.status(400).json({ error: 'Jam keluar tidak valid.' });
+      }
+      // Dukung shift malam (clockOut melewati tengah malam)
+      if (clockOutDate.getTime() <= clockInDate.getTime()) {
+        clockOutDate = new Date(clockOutDate.getTime() + 24 * 60 * 60 * 1000);
+      }
+    }
+
+    // Cegah duplikat absensi di tanggal WIB yang sama
+    const dayStart = new Date(`${date}T00:00:00+07:00`);
+    const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
+    const existingSameDay = await prisma.attendance.findFirst({
+      where: {
+        companyId: tenantId,
+        userId: targetUserId,
+        clockIn: { gte: dayStart, lt: dayEnd }
+      }
+    });
+    if (existingSameDay) {
+      return res.status(400).json({ error: 'Karyawan ini sudah memiliki data absensi pada tanggal tersebut. Silakan gunakan tombol Edit.' });
+    }
+
+    // Hitung lateMinutes jika status LATE dan karyawan punya shift
+    let lateMinutes = 0;
+    if (normalizedStatus === 'LATE' && targetUser.shift?.startTime) {
+      const [sh, sm] = targetUser.shift.startTime.split(':').map(Number);
+      if (!isNaN(sh) && !isNaN(sm)) {
+        const scheduledIn = new Date(`${date}T${String(sh).padStart(2, '0')}:${String(sm).padStart(2, '0')}:00+07:00`);
+        lateMinutes = Math.max(0, Math.round((clockInDate.getTime() - scheduledIn.getTime()) / 60000));
+      }
+    }
+
+    const created = await prisma.attendance.create({
+      data: {
+        companyId: tenantId,
+        userId: targetUserId,
+        clockIn: clockInDate,
+        clockOut: clockOutDate,
+        status: normalizedStatus,
+        lateMinutes,
+        earlyCheckOutMinutes: 0,
+        deviceId: 'MANUAL_ADMIN',
+        isFaceVerified: true,
+        isSuspicious: false,
+        fraudScore: 0
+      },
+      include: { user: { select: { name: true, email: true } } }
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        companyId: tenantId,
+        userId: actorUserId,
+        action: 'MANUAL_ATTENDANCE_CREATE',
+        entity: 'Attendance',
+        entityId: String(created.id),
+        details: JSON.stringify({
+          employeeName: targetUser.name,
+          date,
+          clockInTime,
+          clockOutTime: clockOutTime || null,
+          status: normalizedStatus
+        })
+      }
+    }).catch(() => {});
+
+    res.status(201).json(created);
+  } catch (error: any) {
+    console.error('MANUAL ATTENDANCE CREATE ERROR:', error);
+    res.status(500).json({ error: 'Gagal menyimpan absensi manual: ' + error.message });
+  }
+});
+
+// C1.3. Admin/HR Koreksi / Edit Absensi
+app.put('/api/attendance/:id', tenantMiddleware, async (req: Request, res: Response) => {
+  try {
+    const tenantId = Number((req as any).tenantId);
+    const actorUserId = Number((req as any).userId) || null;
+    const userRole = (req as any).userRole;
+
+    if (!['ADMIN', 'SUPERADMIN', 'OWNER', 'HR', 'MANAGER', 'FINANCE'].includes(userRole)) {
+      return res.status(403).json({ error: 'Anda tidak memiliki izin untuk mengedit absensi.' });
+    }
+
+    const attendanceId = Number(req.params.id);
+    if (!Number.isInteger(attendanceId) || attendanceId <= 0) {
+      return res.status(400).json({ error: 'ID absensi tidak valid.' });
+    }
+
+    const existing = await prisma.attendance.findFirst({
+      where: { id: attendanceId, companyId: tenantId },
+      include: { user: { include: { shift: true } } }
+    });
+    if (!existing) {
+      return res.status(404).json({ error: 'Data absensi tidak ditemukan.' });
+    }
+
+    const { date, clockInTime, clockOutTime, status } = req.body;
+    const dateStr = date || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date(existing.clockIn));
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr))) {
+      return res.status(400).json({ error: 'Format tanggal tidak valid (YYYY-MM-DD).' });
+    }
+    if (!clockInTime || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(clockInTime))) {
+      return res.status(400).json({ error: 'Format jam masuk tidak valid (HH:mm, 00:00–23:59).' });
+    }
+    if (clockOutTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(clockOutTime))) {
+      return res.status(400).json({ error: 'Format jam keluar tidak valid (HH:mm, 00:00–23:59).' });
+    }
+
+    const normalizedStatus = status === 'LATE' ? 'LATE' : 'PRESENT';
+    const clockInDate = new Date(`${dateStr}T${clockInTime}:00+07:00`);
+    const resolvedEditDate = !isNaN(clockInDate.getTime())
+      ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(clockInDate)
+      : '';
+    if (isNaN(clockInDate.getTime()) || resolvedEditDate !== dateStr) {
+      return res.status(400).json({ error: 'Tanggal atau jam masuk tidak valid.' });
+    }
+
+    let clockOutDate: Date | null = null;
+    if (clockOutTime) {
+      clockOutDate = new Date(`${dateStr}T${clockOutTime}:00+07:00`);
+      if (isNaN(clockOutDate.getTime())) {
+        return res.status(400).json({ error: 'Jam keluar tidak valid.' });
+      }
+      if (clockOutDate.getTime() <= clockInDate.getTime()) {
+        clockOutDate = new Date(clockOutDate.getTime() + 24 * 60 * 60 * 1000);
+      }
+    }
+
+    // Cegah tabrakan tanggal dengan absensi lain milik karyawan yang sama
+    const dayStart = new Date(`${dateStr}T00:00:00+07:00`);
+    const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
+    const conflict = await prisma.attendance.findFirst({
+      where: {
+        id: { not: attendanceId },
+        companyId: tenantId,
+        userId: existing.userId,
+        clockIn: { gte: dayStart, lt: dayEnd }
+      }
+    });
+    if (conflict) {
+      return res.status(400).json({ error: 'Sudah ada data absensi lain untuk karyawan ini pada tanggal tersebut.' });
+    }
+
+    let lateMinutes = 0;
+    if (normalizedStatus === 'LATE' && existing.user?.shift?.startTime) {
+      const [sh, sm] = existing.user.shift.startTime.split(':').map(Number);
+      if (!isNaN(sh) && !isNaN(sm)) {
+        const scheduledIn = new Date(`${dateStr}T${String(sh).padStart(2, '0')}:${String(sm).padStart(2, '0')}:00+07:00`);
+        lateMinutes = Math.max(0, Math.round((clockInDate.getTime() - scheduledIn.getTime()) / 60000));
+      }
+    }
+
+    const updated = await prisma.attendance.update({
+      where: { id: attendanceId },
+      data: {
+        clockIn: clockInDate,
+        clockOut: clockOutDate,
+        status: normalizedStatus,
+        lateMinutes
+      },
+      include: { user: { select: { name: true, email: true } } }
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        companyId: tenantId,
+        userId: actorUserId,
+        action: 'MANUAL_ATTENDANCE_UPDATE',
+        entity: 'Attendance',
+        entityId: String(updated.id),
+        details: JSON.stringify({
+          employeeName: existing.user?.name,
+          date: dateStr,
+          clockInTime,
+          clockOutTime: clockOutTime || null,
+          status: normalizedStatus
+        })
+      }
+    }).catch(() => {});
+
+    res.json(updated);
+  } catch (error: any) {
+    console.error('MANUAL ATTENDANCE UPDATE ERROR:', error);
+    res.status(500).json({ error: 'Gagal memperbarui data absensi: ' + error.message });
+  }
+});
+
+// C1.4. Admin/HR Hapus Absensi
+app.delete('/api/attendance/:id', tenantMiddleware, async (req: Request, res: Response) => {
+  try {
+    const tenantId = Number((req as any).tenantId);
+    const actorUserId = Number((req as any).userId) || null;
+    const userRole = (req as any).userRole;
+
+    if (!['ADMIN', 'SUPERADMIN', 'OWNER', 'HR', 'MANAGER', 'FINANCE'].includes(userRole)) {
+      return res.status(403).json({ error: 'Anda tidak memiliki izin untuk menghapus absensi.' });
+    }
+
+    const attendanceId = Number(req.params.id);
+    if (!Number.isInteger(attendanceId) || attendanceId <= 0) {
+      return res.status(400).json({ error: 'ID absensi tidak valid.' });
+    }
+
+    const existing = await prisma.attendance.findFirst({
+      where: { id: attendanceId, companyId: tenantId },
+      include: { user: { select: { name: true } } }
+    });
+    if (!existing) {
+      return res.status(404).json({ error: 'Data absensi tidak ditemukan.' });
+    }
+
+    await prisma.attendance.delete({ where: { id: attendanceId } });
+
+    await prisma.auditLog.create({
+      data: {
+        companyId: tenantId,
+        userId: actorUserId,
+        action: 'MANUAL_ATTENDANCE_DELETE',
+        entity: 'Attendance',
+        entityId: String(attendanceId),
+        details: JSON.stringify({
+          employeeName: existing.user?.name,
+          clockIn: existing.clockIn
+        })
+      }
+    }).catch(() => {});
+
+    res.json({ message: 'Data absensi berhasil dihapus.' });
+  } catch (error: any) {
+    console.error('MANUAL ATTENDANCE DELETE ERROR:', error);
+    res.status(500).json({ error: 'Gagal menghapus data absensi: ' + error.message });
+  }
+});
+
 // C2. Endpoint Karyawan Melakukan Clock-Out
 app.patch('/api/attendance/clock-out', tenantMiddleware, uploadAttendance.single('photo'), async (req: Request, res: Response) => {
   try {
@@ -7991,7 +8274,9 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
     const month = parseInt(req.body.month as string);
     const year = parseInt(req.body.year as string);
 
-    if (isNaN(month) || isNaN(year)) return res.status(400).json({ error: 'Bulan dan Tahun wajib diisi dengan angka.' });
+    if (isNaN(month) || isNaN(year) || month < 1 || month > 12 || year < 2000 || year > 2100) {
+      return res.status(400).json({ error: 'Bulan (1-12) dan Tahun wajib diisi dengan angka yang valid.' });
+    }
 
     // --- CHECK CLOSING ---
     const dateCheck = new Date(year, month - 1, 1);
@@ -8030,8 +8315,10 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
       include: { shift: true }
     });
 
-    const startDate = new Date(year, month - 1, 1);
-    const endDate = new Date(year, month, 0, 23, 59, 59);
+    const monthStr = String(month).padStart(2, '0');
+    const lastDayOfMonth = new Date(year, month, 0).getDate();
+    const startDate = new Date(`${year}-${monthStr}-01T00:00:00+07:00`);
+    const endDate = new Date(`${year}-${monthStr}-${String(lastDayOfMonth).padStart(2, '0')}T23:59:59.999+07:00`);
 
     const LATE_RATE = company?.lateDeductionRate || 50000;
     const absenceDeductionType = company?.absenceDeductionType || 'PRO_RATA';
@@ -8043,10 +8330,11 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
     const stdWorkDays = company?.workDaysPerMonth || 0;
     const lateGracePeriod = company?.lateGracePeriod || 0;
 
-    // Hitung total hari kerja (Senin-Jumat) dalam bulan ini secara dinamis sebagai fallback
+    // Hitung total hari kerja (Senin-Jumat) dalam bulan ini secara kalender murni (bebas pergeseran timezone)
     let totalWeekdays = 0;
-    for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
-      if (d.getDay() !== 0 && d.getDay() !== 6) totalWeekdays++;
+    for (let day = 1; day <= lastDayOfMonth; day++) {
+      const dow = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+      if (dow !== 0 && dow !== 6) totalWeekdays++;
     }
 
     // Ambil hari libur nasional bulan ini
@@ -8054,45 +8342,150 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
       where: { companyId: tenantId, date: { gte: startDate, lte: endDate } }
     });
 
-    // Kurangi hari libur yang jatuh pada weekday
+    const toWibDateStr = (dt: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(dt);
+    const firstDayStr = `${year}-${monthStr}-01`;
+    const lastDayStr = `${year}-${monthStr}-${String(lastDayOfMonth).padStart(2, '0')}`;
+
+    // Kurangi hari libur yang jatuh pada weekday (berdasarkan tanggal kalender WIB)
+    const holidayDateSet = new Set<string>();
     let holidayWeekdays = 0;
     holidays.forEach((h: any) => {
-      const day = h.date.getDay();
-      if (day !== 0 && day !== 6) holidayWeekdays++;
+      const hStr = toWibDateStr(new Date(h.date));
+      if (hStr >= firstDayStr && hStr <= lastDayStr && !holidayDateSet.has(hStr)) {
+        holidayDateSet.add(hStr);
+        const [hy, hm, hd] = hStr.split('-').map(Number);
+        const dow = new Date(Date.UTC(hy, hm - 1, hd)).getUTCDay();
+        if (dow !== 0 && dow !== 6) holidayWeekdays++;
+      }
     });
 
     // Gunakan stdWorkDays jika diset (>0), jika tidak gunakan hitungan dinamis
     const activeWorkingDays = stdWorkDays > 0 ? stdWorkDays : Math.max(1, totalWeekdays - holidayWeekdays);
 
-    const results = [];
+    if (users.length === 0) {
+      return res.json({ message: 'Berhasil men-generate 0 data gaji.', payrolls: [] });
+    }
+
+    const userIds: number[] = users.map((u: any) => u.id);
+
+    // Batch-fetch seluruh data absensi, cuti, lembur, reimbursement, pinjaman, bonus & slip existing dalam 1 putaran paralel
+    const [
+      allAttendances,
+      allApprovedLeaves,
+      allApprovedOvertimes,
+      allUnpaidReimbursements,
+      allActiveLoans,
+      allBonuses,
+      existingPayrolls
+    ] = await Promise.all([
+      prisma.attendance.findMany({
+        where: { companyId: tenantId, userId: { in: userIds }, clockIn: { gte: startDate, lte: endDate } },
+        select: { userId: true, status: true, clockIn: true }
+      }),
+      prisma.leaveRequest.findMany({
+        where: { companyId: tenantId, userId: { in: userIds }, status: 'APPROVED', startDate: { lte: endDate }, endDate: { gte: startDate } }
+      }),
+      prisma.overtimeRequest.findMany({
+        where: { companyId: tenantId, userId: { in: userIds }, status: 'APPROVED', date: { gte: startDate, lte: endDate } },
+        select: { userId: true, durationHours: true }
+      }),
+      (prisma.reimbursement as any).findMany({
+        where: {
+          companyId: tenantId,
+          userId: { in: userIds },
+          status: 'APPROVED',
+          isPaid: false,
+          createdAt: { gte: startDate, lte: endDate }
+        },
+        select: { userId: true, amount: true }
+      }),
+      prisma.loan.findMany({
+        where: { companyId: tenantId, userId: { in: userIds }, status: 'ACTIVE' },
+        orderBy: { id: 'asc' }
+      }),
+      prisma.bonus.findMany({
+        where: { companyId: tenantId, userId: { in: userIds }, month, year },
+        select: { userId: true, amount: true }
+      }),
+      prisma.payroll.findMany({
+        where: { companyId: tenantId, month, year, userId: { in: userIds } }
+      })
+    ]);
+
+    const attendancesByUser = new Map<number, any[]>();
+    for (const att of allAttendances) {
+      const list = attendancesByUser.get(att.userId);
+      if (list) list.push(att);
+      else attendancesByUser.set(att.userId, [att]);
+    }
+
+    const leavesByUser = new Map<number, any[]>();
+    for (const lv of allApprovedLeaves) {
+      const list = leavesByUser.get(lv.userId);
+      if (list) list.push(lv);
+      else leavesByUser.set(lv.userId, [lv]);
+    }
+
+    const overtimesByUser = new Map<number, any[]>();
+    for (const ot of allApprovedOvertimes) {
+      const list = overtimesByUser.get(ot.userId);
+      if (list) list.push(ot);
+      else overtimesByUser.set(ot.userId, [ot]);
+    }
+
+    const reimbursementsByUser = new Map<number, any[]>();
+    for (const r of allUnpaidReimbursements) {
+      const list = reimbursementsByUser.get(r.userId);
+      if (list) list.push(r);
+      else reimbursementsByUser.set(r.userId, [r]);
+    }
+
+    const activeLoanByUser = new Map<number, any>();
+    for (const ln of allActiveLoans) {
+      if (!activeLoanByUser.has(ln.userId)) {
+        activeLoanByUser.set(ln.userId, ln);
+      }
+    }
+
+    const bonusesByUser = new Map<number, any[]>();
+    for (const bn of allBonuses) {
+      const list = bonusesByUser.get(bn.userId);
+      if (list) list.push(bn);
+      else bonusesByUser.set(bn.userId, [bn]);
+    }
+
+    const existingPayrollByUser = new Map<number, any>();
+    for (const p of existingPayrolls) {
+      existingPayrollByUser.set(p.userId, p);
+    }
+
+    const results: any[] = [];
+    const pendingUpserts: Array<{ userId: number; data: any }> = [];
 
     for (const user of users) {
+      // Jangan timpa slip yang sudah PAID kembali menjadi DRAFT
+      const existingSlip = existingPayrollByUser.get(user.id);
+      if (existingSlip && existingSlip.status === 'PAID') {
+        results.push(existingSlip);
+        continue;
+      }
+
       // 2. Hitung jumlah kehadiran (PRESENT/LATE)
-      const attendanceCount = await prisma.attendance.count({
-        where: { userId: user.id, companyId: tenantId, clockIn: { gte: startDate, lte: endDate } }
-      });
+      const userAttendances = attendancesByUser.get(user.id) || [];
+      const attendanceCount = userAttendances.length;
 
       // 3. Hitung jumlah keterlambatan (LATE) dengan Grace Period
       let lateCount = 0;
       if (lateGracePeriod > 0) {
-        // Jika ada grace period, kita filter manual data absen LATE
-        const lateAttendances = await prisma.attendance.findMany({
-          where: {
-            userId: user.id,
-            companyId: tenantId,
-            status: 'LATE',
-            clockIn: { gte: startDate, lte: endDate }
-          }
-        });
-
-        for (const att of lateAttendances) {
+        for (const att of userAttendances) {
+          if (att.status !== 'LATE') continue;
           if ((user as any).shift && (user as any).shift.startTime) {
             const shiftStart = (user as any).shift.startTime; // Format "HH:mm"
             const [sh, sm] = shiftStart.split(':').map(Number);
 
             const actualIn = new Date(att.clockIn);
-            const scheduledIn = new Date(att.clockIn);
-            scheduledIn.setHours(sh, sm, 0, 0);
+            const attDateWib = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(actualIn);
+            const scheduledIn = new Date(`${attDateWib}T${String(sh).padStart(2, '0')}:${String(sm).padStart(2, '0')}:00+07:00`);
 
             const diffMinutes = (actualIn.getTime() - scheduledIn.getTime()) / (1000 * 60);
 
@@ -8106,27 +8499,34 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
           }
         }
       } else {
-        // Jika tidak ada grace period, gunakan count biasa dari status
-        lateCount = await prisma.attendance.count({
-          where: { userId: user.id, companyId: tenantId, status: 'LATE', clockIn: { gte: startDate, lte: endDate } }
-        });
+        for (const att of userAttendances) {
+          if (att.status === 'LATE') lateCount++;
+        }
       }
 
       // 4. Hitung jumlah hari cuti yang disetujui (jatuh di weekday & bukan hari libur)
-      const approvedLeaves = await prisma.leaveRequest.findMany({
-        where: { userId: user.id, companyId: tenantId, status: 'APPROVED', startDate: { lte: endDate }, endDate: { gte: startDate } }
-      });
+      const approvedLeaves = leavesByUser.get(user.id) || [];
 
       let leaveDaysInMonth = 0;
       let sickLeaveCount = 0;
       for (const leave of approvedLeaves) {
         let countForThisLeave = 0;
-        const start = new Date(Math.max(leave.startDate.getTime(), startDate.getTime()));
-        const end = new Date(Math.min(leave.endDate.getTime(), endDate.getTime()));
-        for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-          if (d.getDay() !== 0 && d.getDay() !== 6) {
-            const isHoliday = holidays.some((h: any) => h.date.toDateString() === d.toDateString());
-            if (!isHoliday) countForThisLeave++;
+        const leaveStartStr = toWibDateStr(new Date(leave.startDate));
+        const leaveEndStr = toWibDateStr(new Date(leave.endDate));
+        const clampedStartStr = leaveStartStr > firstDayStr ? leaveStartStr : firstDayStr;
+        const clampedEndStr = leaveEndStr < lastDayStr ? leaveEndStr : lastDayStr;
+
+        if (clampedStartStr <= clampedEndStr) {
+          const [sy, sm, sd] = clampedStartStr.split('-').map(Number);
+          const [ey, em, ed] = clampedEndStr.split('-').map(Number);
+          const endUtc = Date.UTC(ey, em - 1, ed);
+          for (let cur = Date.UTC(sy, sm - 1, sd); cur <= endUtc; cur += 24 * 60 * 60 * 1000) {
+            const dt = new Date(cur);
+            const dow = dt.getUTCDay();
+            if (dow !== 0 && dow !== 6) {
+              const curStr = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+              if (!holidayDateSet.has(curStr)) countForThisLeave++;
+            }
           }
         }
 
@@ -8146,22 +8546,12 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
       const paidDays = Math.min(attendanceCount + leaveDaysInMonth + sickLeaveCount, activeWorkingDays); // Sakit tetap dihitung masuk untuk perlindungan basic salary
 
       // Hitung Uang Lembur
-      const approvedOvertimes = await prisma.overtimeRequest.findMany({
-        where: { userId: user.id, companyId: tenantId, status: 'APPROVED', date: { gte: startDate, lte: endDate } }
-      });
-      const overtimeHours = approvedOvertimes.reduce((sum, o) => sum + o.durationHours, 0);
+      const approvedOvertimes = overtimesByUser.get(user.id) || [];
+      const overtimeHours = approvedOvertimes.reduce((sum: number, o: any) => sum + o.durationHours, 0);
       const overtimePay = overtimeHours * user.overtimeRate;
 
       // Hitung Reimbursement (Phase 25 & 35: Hanya yang BELUM dibayar mandiri)
-      const unpaidReimbursements = await (prisma.reimbursement as any).findMany({
-        where: {
-          userId: user.id,
-          companyId: tenantId,
-          status: 'APPROVED',
-          isPaid: false,
-          createdAt: { gte: startDate, lte: endDate }
-        }
-      });
+      const unpaidReimbursements = reimbursementsByUser.get(user.id) || [];
       const reimbursementPay = unpaidReimbursements.reduce((sum: number, r: any) => sum + r.amount, 0);
 
       let absentDeductionAmount = 0;
@@ -8181,21 +8571,12 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
       const totalDeductions = (finalLateCount * LATE_RATE) + finalAbsentDeduction;
 
       const finalSickLeaveDeduction = isExempt ? 0 : sickLeaveDeduction;
-      const activeLoan = await prisma.loan.findFirst({
-        where: { userId: user.id, companyId: tenantId, status: 'ACTIVE' }
-      });
+      const activeLoan = activeLoanByUser.get(user.id);
       const loanDeduction = activeLoan ? Math.min(activeLoan.monthlyDeduction, activeLoan.remainingAmount) : 0;
 
       // 4.1. Hitung Bonus/THR (Fase 31) - Untuk Gross PPh 21
-      const bonuses = await prisma.bonus.findMany({
-        where: {
-          companyId: tenantId,
-          userId: user.id,
-          month: month,
-          year: year
-        }
-      });
-      const bonusPayTotal = bonuses.reduce((sum, b) => sum + b.amount, 0);
+      const bonuses = bonusesByUser.get(user.id) || [];
+      const bonusPayTotal = bonuses.reduce((sum: number, b: any) => sum + b.amount, 0);
 
       // 4.2. Hitung BPJS (Point 6: Auto-Calculator)
       const bpjs = calculateBPJS(user.basicSalary, user.allowance || 0, {
@@ -8223,12 +8604,9 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
 
       const netSalary = totalEarnings - totalDeductionsAll;
 
-      // Simpan Draft Payroll
-      const payroll = await (prisma.payroll as any).upsert({
-        where: {
-          userId_month_year: { userId: user.id, month, year }
-        },
-        update: {
+      pendingUpserts.push({
+        userId: user.id,
+        data: {
           basicSalary: user.basicSalary,
           allowance: user.allowance || 0,
           mealAllowance: user.mealAllowance || 0,
@@ -8236,48 +8614,45 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
           attendanceCount,
           lateCount,
           deductions: totalDeductions,
-          loanDeduction: loanDeduction,
+          loanDeduction,
           bpjsKesehatanDeduction: bpjs.breakdown.kesehatanEmp,
           bpjsKetenagakerjaanDeduction: bpjs.breakdown.jhtEmp + bpjs.breakdown.jpEmp,
           pph21Deduction: pph21,
           bpjsCompanyContribution: bpjs.companyContribution,
-          sickLeaveCount: sickLeaveCount,
-          sickLeaveDeduction: sickLeaveDeduction,
-          overtimeHours: overtimeHours,
-          overtimePay: overtimePay,
-          reimbursementPay: reimbursementPay,
-          bonusPay: bonusPayTotal,
-          netSalary,
-          status: 'DRAFT'
-        },
-        create: {
-          companyId: tenantId,
-          userId: user.id,
-          month,
-          year,
-          basicSalary: user.basicSalary,
-          allowance: user.allowance || 0,
-          mealAllowance: user.mealAllowance || 0,
-          transportAllowance: user.transportAllowance || 0,
-          attendanceCount,
-          lateCount,
-          deductions: totalDeductions,
-          loanDeduction: loanDeduction,
-          bpjsKesehatanDeduction: bpjs.breakdown.kesehatanEmp,
-          bpjsKetenagakerjaanDeduction: bpjs.breakdown.jhtEmp + bpjs.breakdown.jpEmp,
-          pph21Deduction: pph21,
-          bpjsCompanyContribution: bpjs.companyContribution,
-          sickLeaveCount: sickLeaveCount,
-          sickLeaveDeduction: sickLeaveDeduction,
-          overtimeHours: overtimeHours,
-          overtimePay: overtimePay,
-          reimbursementPay: reimbursementPay,
+          sickLeaveCount,
+          sickLeaveDeduction,
+          overtimeHours,
+          overtimePay,
+          reimbursementPay,
           bonusPay: bonusPayTotal,
           netSalary,
           status: 'DRAFT'
         }
       });
-      results.push(payroll);
+    }
+
+    // Simpan Draft Payroll dalam chunk paralel (maks 10 bersamaan) agar sangat cepat & ramah connection pool
+    const CHUNK_SIZE = 10;
+    for (let i = 0; i < pendingUpserts.length; i += CHUNK_SIZE) {
+      const chunk = pendingUpserts.slice(i, i + CHUNK_SIZE);
+      const chunkResults = await Promise.all(
+        chunk.map((item) =>
+          (prisma.payroll as any).upsert({
+            where: {
+              userId_month_year: { userId: item.userId, month, year }
+            },
+            update: item.data,
+            create: {
+              companyId: tenantId,
+              userId: item.userId,
+              month,
+              year,
+              ...item.data
+            }
+          })
+        )
+      );
+      results.push(...chunkResults);
     }
 
     res.json({ message: `Berhasil men-generate ${results.length} data gaji.`, payrolls: results });
