@@ -104,6 +104,9 @@ function buildReceiptBuffer(sale, cart, companyName = 'AIVOLA POS', store = {}) 
                 buffers.push(line('  - ' + k + ': ' + modVal));
             }
         }
+        if (item.notes && String(item.notes).trim() && !(item.modifiers && item.modifiers.Catatan)) {
+            buffers.push(line('  Ket: ' + String(item.notes).trim()));
+        }
 
         const qty = Number(item.qty || item.quantity || 1);
         const price = Number(item.price || 0);
@@ -221,8 +224,10 @@ function buildKitchenBuffer(sale, foodItems) {
                 buffers.push(line(`   [ ] ${k}: ${modVal}`));
             }
         }
-        if (item.notes) {
-            buffers.push(line(`   Ket: ${item.notes}`));
+        if (item.notes && String(item.notes).trim() && !(item.modifiers && item.modifiers.Catatan)) {
+            buffers.push(CMD.BOLD_ON);
+            buffers.push(line(`   Ket: ${String(item.notes).trim()}`));
+            buffers.push(CMD.BOLD_OFF);
         }
         buffers.push(CMD.LF);
     }
@@ -296,8 +301,10 @@ function buildBarBuffer(sale, beverageItems) {
                 buffers.push(line(`   [ ] ${k}: ${modVal}`));
             }
         }
-        if (item.notes) {
-            buffers.push(line(`   Ket: ${item.notes}`));
+        if (item.notes && String(item.notes).trim() && !(item.modifiers && item.modifiers.Catatan)) {
+            buffers.push(CMD.BOLD_ON);
+            buffers.push(line(`   Ket: ${String(item.notes).trim()}`));
+            buffers.push(CMD.BOLD_OFF);
         }
         buffers.push(CMD.LF);
     }

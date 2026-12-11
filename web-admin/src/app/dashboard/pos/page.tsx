@@ -81,6 +81,22 @@ interface CartItem extends Product {
     notes?: string;
 }
 
+const buildItemModifiersWithNote = (item: CartItem) => {
+    const base = item.modifiers && typeof item.modifiers === 'object' ? { ...item.modifiers } : {};
+    const trimmedNote = (item.notes || '').trim();
+    if (trimmedNote) {
+        base.Catatan = { name: trimmedNote };
+    }
+    return Object.keys(base).length > 0 ? base : null;
+};
+
+const toAgentCartItem = (item: CartItem, forceFood: boolean) => ({
+    ...item,
+    ...(forceFood ? { fnbType: 'FOOD' } : {}),
+    modifiers: buildItemModifiersWithNote(item),
+    notes: undefined
+});
+
 const fetchWithTimeout = async (url: string, options: RequestInit = {}, timeoutMs = 10000) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -102,6 +118,7 @@ export default function POSPage() {
     const [searchTerm, setSearchTerm] = useState("");
     const [selectedCategory, setSelectedCategory] = useState<number | null>(null);
     const [cart, setCart] = useState<CartItem[]>([]);
+    const [editingNoteCartId, setEditingNoteCartId] = useState<string | null>(null);
     const [selectedAccount, setSelectedAccount] = useState<number | null>(null);
     const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<'TUNAI' | 'QRIS' | 'TRANSFER' | 'EDC' | null>(null);
     const [posPaymentConfig, setPosPaymentConfig] = useState<{
@@ -678,9 +695,8 @@ export default function POSPage() {
         };
         // Jika Printer Bar dinonaktifkan (outlet hanya memakai Printer Kasir + Dapur),
         // arahkan semua item ke Dapur (fnbType: 'FOOD') agar pesanan minuman tetap tercetak di Dapur.
-        const cartForAgent = (!agentBarEnabled || !agentBarIp.trim()) && agentDapurEnabled
-            ? lastCart.map(it => ({ ...it, fnbType: 'FOOD' }))
-            : lastCart;
+        const forceFoodForAgent = (!agentBarEnabled || !agentBarIp.trim()) && agentDapurEnabled;
+        const cartForAgent = lastCart.map(it => toAgentCartItem(it, forceFoodForAgent));
 
         try {
             const agentReady = await ensureAgentReachable();
@@ -862,9 +878,8 @@ export default function POSPage() {
             dapur: { ip: agentDapurIp.trim(), port: 9100, enabled: agentDapurEnabled, copies: agentDapurCopies },
             bar: { ip: agentBarIp.trim(), port: 9100, enabled: agentBarEnabled, copies: agentBarCopies }
         };
-        const cartForAgent = (!agentBarEnabled || !agentBarIp.trim()) && agentDapurEnabled
-            ? lastCart.map(it => ({ ...it, fnbType: 'FOOD' }))
-            : lastCart;
+        const forceFoodForAgent = (!agentBarEnabled || !agentBarIp.trim()) && agentDapurEnabled;
+        const cartForAgent = lastCart.map(it => toAgentCartItem(it, forceFoodForAgent));
 
         try {
             const agentReady = await ensureAgentReachable();
@@ -1256,9 +1271,8 @@ export default function POSPage() {
                 dapur: { ip: agentDapurIp.trim(), port: 9100, enabled: agentDapurEnabled, copies: agentDapurCopies },
                 bar: { ip: agentBarIp.trim(), port: 9100, enabled: agentBarEnabled, copies: agentBarCopies }
             };
-            const cartForHoldAgent = (!agentBarEnabled || !agentBarIp.trim()) && agentDapurEnabled
-                ? cart.map(it => ({ ...it, fnbType: 'FOOD' }))
-                : cart;
+            const forceFoodForHold = (!agentBarEnabled || !agentBarIp.trim()) && agentDapurEnabled;
+            const cartForHoldAgent = cart.map(it => toAgentCartItem(it, forceFoodForHold));
             const holdSalePayload = {
                 invoiceNumber: `HOLD #${queueNum}`,
                 queueNumber: queueNum,
@@ -1337,6 +1351,7 @@ export default function POSPage() {
                 toast.success(`Pesanan "${finalLabel}" berhasil ditahan! Antrean #${queueNum}${printInfoMsg}`);
             }
             setCart([]);
+            setEditingNoteCartId(null);
             setActivePendingBillId(null);
             setActivePendingBillLabel('');
             setHoldLabel('');
@@ -1443,15 +1458,19 @@ export default function POSPage() {
         }
 
         setCart(prev => {
+            const totalQtyInCart = prev
+                .filter(item => item.id === product.id)
+                .reduce((sum, item) => sum + item.qty, 0);
+            if (product.trackStock !== false && totalQtyInCart >= product.stock) {
+                toast.error("Stok tidak cukup");
+                return prev;
+            }
             const existing = prev.find(item => 
                 item.id === product.id && 
-                JSON.stringify(item.modifiers || null) === JSON.stringify(withModifiers || null)
+                JSON.stringify(item.modifiers || null) === JSON.stringify(withModifiers || null) &&
+                !(item.notes && item.notes.trim())
             );
             if (existing) {
-                if (product.trackStock !== false && existing.qty >= product.stock) {
-                    toast.error("Stok tidak cukup");
-                    return prev;
-                }
                 return prev.map(item => 
                     item.cartId === existing.cartId ? { ...item, qty: item.qty + 1 } : item
                 );
@@ -1461,22 +1480,35 @@ export default function POSPage() {
     };
 
     const updateQty = (cartId: string, delta: number) => {
-        setCart(prev => prev.map(item => {
-            if (item.cartId === cartId) {
-                const newQty = item.qty + delta;
-                if (newQty <= 0) return item;
-                if (item.trackStock !== false && newQty > item.stock) {
+        setCart(prev => {
+            const target = prev.find(i => i.cartId === cartId);
+            if (!target) return prev;
+            const newQty = target.qty + delta;
+            if (newQty <= 0) return prev;
+            if (delta > 0 && target.trackStock !== false) {
+                const totalQtyInCart = prev
+                    .filter(i => i.id === target.id)
+                    .reduce((sum, i) => sum + i.qty, 0);
+                if (totalQtyInCart + delta > target.stock) {
                     toast.error("Stok tidak cukup");
-                    return item;
+                    return prev;
                 }
-                return { ...item, qty: newQty };
             }
-            return item;
-        }));
+            return prev.map(item =>
+                item.cartId === cartId ? { ...item, qty: newQty } : item
+            );
+        });
     };
 
     const removeFromCart = (cartId: string) => {
         setCart(prev => prev.filter(item => item.cartId !== cartId));
+        setEditingNoteCartId(prev => (prev === cartId ? null : prev));
+    };
+
+    const updateItemNote = (cartId: string, notes: string) => {
+        setCart(prev => prev.map(item =>
+            item.cartId === cartId ? { ...item, notes } : item
+        ));
     };
 
     const subtotal = useMemo(() => {
@@ -1550,7 +1582,8 @@ export default function POSPage() {
                 name: item.name,
                 price: item.price,
                 qty: item.qty,
-                modifiers: item.modifiers,
+                modifiers: buildItemModifiersWithNote(item),
+                notes: item.notes?.trim() || undefined,
                 total: item.price * item.qty
             })),
             featuredProducts: products.slice(0, 4).map(p => ({
@@ -1722,7 +1755,7 @@ export default function POSPage() {
 
         // Generate a stable per-cart idempotency key so retries after network timeout/lag NEVER create duplicate sales
         const cartSignature = JSON.stringify({
-            items: cart.map(item => ({ id: item.id, qty: item.qty, price: item.price, mod: item.modifiers || null })),
+            items: cart.map(item => ({ id: item.id, qty: item.qty, price: item.price, mod: buildItemModifiersWithNote(item) })),
             total: finalTotalAmount,
             cust: finalCustName,
             saleType,
@@ -1746,7 +1779,7 @@ export default function POSPage() {
                     productId: item.id,
                     quantity: item.qty,
                     price: item.price,
-                    modifiers: item.modifiers || null
+                    modifiers: buildItemModifiersWithNote(item)
                 })),
                 accountId: selectedAccount,
                 totalAmount: finalTotalAmount,
@@ -1797,7 +1830,8 @@ export default function POSPage() {
                     name: item.name,
                     price: item.price,
                     qty: item.qty,
-                    modifiers: item.modifiers,
+                    modifiers: buildItemModifiersWithNote(item),
+                    notes: item.notes?.trim() || undefined,
                     total: item.price * item.qty
                 })),
                 subtotal,
@@ -1823,8 +1857,11 @@ export default function POSPage() {
                 }
             });
             
-            // OPTIMIZATION: Update local stock instantly without full re-fetch flicker
-            const cartMap = new Map(cart.map(item => [item.id, item.qty]));
+            // OPTIMIZATION: Update local stock instantly without full re-fetch flicker (sum qty across split note/modifier rows)
+            const cartMap = new Map<number, number>();
+            cart.forEach(item => {
+                cartMap.set(item.id, (cartMap.get(item.id) || 0) + item.qty);
+            });
             setProducts(prev => prev.map(p => {
                 const qtySold = cartMap.get(p.id);
                 return qtySold ? { ...p, stock: p.stock - qtySold } : p;
@@ -1842,6 +1879,7 @@ export default function POSPage() {
             setShowCheckoutModal(false);
             setLastCart([...cart]);
             setCart([]);
+            setEditingNoteCartId(null);
             setActivePendingBillId(null);
             setActivePendingBillLabel('');
             fetchPendingBills();
@@ -2160,6 +2198,7 @@ export default function POSPage() {
                             <button 
                                 onClick={() => {
                                     setCart([]);
+            setEditingNoteCartId(null);
                                     setActivePendingBillId(null);
                                     setActivePendingBillLabel('');
                                 }}
@@ -2224,57 +2263,126 @@ export default function POSPage() {
                                 ) : (
                                     <div className="space-y-3">
                                         {cart.map(item => (
-                                            <div key={item.cartId} className="flex items-center gap-3 bg-slate-900/60 p-3 rounded-2xl border border-white/5 hover:border-white/10 transition-colors">
-                                                <div className="h-11 w-11 rounded-xl bg-slate-950 border border-white/5 flex items-center justify-center text-blue-500 font-black text-xs shrink-0 overflow-hidden">
-                                                    {item.image ? (
-                                                        <img src={item.image} className="w-full h-full object-cover opacity-70" />
-                                                    ) : (
-                                                        item.name.substring(0, 2).toUpperCase()
-                                                    )}
-                                                </div>
-                                                <div className="flex-1 min-w-0">
-                                                    <h4 className="font-black text-xs text-white uppercase truncate">{item.name}</h4>
-                                                    {item.modifiers && Object.keys(item.modifiers).length > 0 && (
-                                                        <div className="text-[8px] text-slate-400 font-bold uppercase tracking-wider mt-0.5 flex flex-wrap gap-1">
-                                                            {Object.values(item.modifiers).map((mod: any, idx) => (
-                                                                <span key={idx} className="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">
-                                                                    {mod.name} {mod.price > 0 && `(+${mod.price.toLocaleString()})`}
-                                                                </span>
-                                                            ))}
-                                                        </div>
-                                                    )}
-                                                    <div className="flex items-center gap-2 mt-0.5">
-                                                        <p className="text-[11px] text-blue-400 font-black">
-                                                            Rp {item.price.toLocaleString('id-ID')}
-                                                        </p>
-                                                        {item.isDiscountable === false && (
-                                                            <span className="text-[8px] font-black px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 uppercase tracking-wider">
-                                                                Non-Diskon
-                                                            </span>
+                                            <div key={item.cartId} className="bg-slate-900/60 p-3 rounded-2xl border border-white/5 hover:border-white/10 transition-colors space-y-2">
+                                                <div className="flex items-center gap-3">
+                                                    <div className="h-11 w-11 rounded-xl bg-slate-950 border border-white/5 flex items-center justify-center text-blue-500 font-black text-xs shrink-0 overflow-hidden">
+                                                        {item.image ? (
+                                                            <img src={item.image} className="w-full h-full object-cover opacity-70" />
+                                                        ) : (
+                                                            item.name.substring(0, 2).toUpperCase()
                                                         )}
                                                     </div>
-                                                </div>
-                                                <div className="flex items-center bg-slate-950 rounded-xl p-1 gap-1 border border-white/10 shrink-0">
-                                                    <button 
-                                                        onClick={() => updateQty(item.cartId, -1)}
-                                                        className="h-7 w-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/10 active:scale-95"
+                                                    <div className="flex-1 min-w-0">
+                                                        <h4 className="font-black text-xs text-white uppercase truncate">{item.name}</h4>
+                                                        {item.modifiers && Object.keys(item.modifiers).length > 0 && (
+                                                            <div className="text-[8px] text-slate-400 font-bold uppercase tracking-wider mt-0.5 flex flex-wrap gap-1">
+                                                                {Object.values(item.modifiers).map((mod: any, idx) => (
+                                                                    <span key={idx} className="bg-slate-800 px-1.5 py-0.5 rounded text-slate-300">
+                                                                        {mod.name} {mod.price > 0 && `(+${mod.price.toLocaleString()})`}
+                                                                    </span>
+                                                                ))}
+                                                            </div>
+                                                        )}
+                                                        <div className="flex items-center gap-2 mt-0.5">
+                                                            <p className="text-[11px] text-blue-400 font-black">
+                                                                Rp {item.price.toLocaleString('id-ID')}
+                                                            </p>
+                                                            {item.isDiscountable === false && (
+                                                                <span className="text-[8px] font-black px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 uppercase tracking-wider">
+                                                                    Non-Diskon
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                    <div className="flex items-center bg-slate-950 rounded-xl p-1 gap-1 border border-white/10 shrink-0">
+                                                        <button
+                                                            onClick={() => updateQty(item.cartId, -1)}
+                                                            className="h-7 w-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/10 active:scale-95"
+                                                        >
+                                                            <Minus className="h-3 w-3" />
+                                                        </button>
+                                                        <span className="w-6 text-center text-xs font-black text-white">{item.qty}</span>
+                                                        <button
+                                                            onClick={() => updateQty(item.cartId, 1)}
+                                                            className="h-7 w-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/10 active:scale-95"
+                                                        >
+                                                            <Plus className="h-3 w-3" />
+                                                        </button>
+                                                    </div>
+                                                    <button
+                                                        onClick={() => removeFromCart(item.cartId)}
+                                                        className="h-7 w-7 flex items-center justify-center text-slate-600 hover:text-red-500 hover:bg-red-500/10 rounded-lg shrink-0 transition-colors"
                                                     >
-                                                        <Minus className="h-3 w-3" />
-                                                    </button>
-                                                    <span className="w-6 text-center text-xs font-black text-white">{item.qty}</span>
-                                                    <button 
-                                                        onClick={() => updateQty(item.cartId, 1)}
-                                                        className="h-7 w-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/10 active:scale-95"
-                                                    >
-                                                        <Plus className="h-3 w-3" />
+                                                        <X className="h-4 w-4" />
                                                     </button>
                                                 </div>
-                                                <button 
-                                                    onClick={() => removeFromCart(item.cartId)}
-                                                    className="h-7 w-7 flex items-center justify-center text-slate-600 hover:text-red-500 hover:bg-red-500/10 rounded-lg shrink-0 transition-colors"
-                                                >
-                                                    <X className="h-4 w-4" />
-                                                </button>
+
+                                                {/* Optional Per-Item Custom Request Note */}
+                                                {editingNoteCartId === item.cartId ? (
+                                                    <div className="flex items-center gap-1.5 pt-1 border-t border-white/5">
+                                                        <FileText className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                                                        <input
+                                                            type="text"
+                                                            autoFocus
+                                                            maxLength={120}
+                                                            value={item.notes || ''}
+                                                            onChange={(e) => updateItemNote(item.cartId, e.target.value)}
+                                                            onKeyDown={(e) => {
+                                                                if (e.key === 'Enter' || e.key === 'Escape') {
+                                                                    setEditingNoteCartId(null);
+                                                                }
+                                                            }}
+                                                            onBlur={() => setEditingNoteCartId(null)}
+                                                            placeholder="Catatan request (mis. tanpa es, sambal dipisah)..."
+                                                            className="flex-1 bg-slate-950/90 border border-amber-500/40 rounded-lg px-2.5 py-1.5 text-[11px] text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                                                        />
+                                                        {item.notes && (
+                                                            <button
+                                                                type="button"
+                                                                onMouseDown={(e) => {
+                                                                    e.preventDefault();
+                                                                    updateItemNote(item.cartId, '');
+                                                                    setEditingNoteCartId(null);
+                                                                }}
+                                                                title="Hapus catatan"
+                                                                className="p-1 text-slate-400 hover:text-rose-400 rounded-md"
+                                                            >
+                                                                <X className="h-3.5 w-3.5" />
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                ) : item.notes && item.notes.trim() ? (
+                                                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/5">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setEditingNoteCartId(item.cartId)}
+                                                            className="flex-1 flex items-center gap-1.5 text-left text-[10px] font-bold text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2 py-1 hover:bg-amber-500/15 transition-colors truncate"
+                                                            title="Klik untuk ubah catatan"
+                                                        >
+                                                            <FileText className="h-3 w-3 shrink-0 text-amber-400" />
+                                                            <span className="truncate">Ket: {item.notes}</span>
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => updateItemNote(item.cartId, '')}
+                                                            title="Hapus catatan"
+                                                            className="p-1 text-slate-500 hover:text-rose-400 rounded-md shrink-0"
+                                                        >
+                                                            <X className="h-3 w-3" />
+                                                        </button>
+                                                    </div>
+                                                ) : (
+                                                    <div className="pt-0.5">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setEditingNoteCartId(item.cartId)}
+                                                            className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 hover:text-amber-400 transition-colors px-1 py-0.5 rounded"
+                                                        >
+                                                            <FileText className="h-3 w-3" />
+                                                            + Catatan
+                                                        </button>
+                                                    </div>
+                                                )}
                                             </div>
                                         ))}
                                     </div>
@@ -3146,6 +3254,11 @@ export default function POSPage() {
                                                         {Object.entries(item.modifiers).map(([k, v]: [string, any]) => `${k}: ${v.name || v}`).join(', ')}
                                                     </div>
                                                 )}
+                                                {item.notes && item.notes.trim() && !(item.modifiers && item.modifiers.Catatan) && (
+                                                    <div className="text-[9px] pl-2 text-gray-800 italic font-semibold">
+                                                        Ket: {item.notes.trim()}
+                                                    </div>
+                                                )}
                                                 <div className="flex justify-between">
                                                     <span>{item.qty} x {item.price.toLocaleString()}</span>
                                                     <span>{(item.qty * item.price).toLocaleString()}</span>
@@ -3239,6 +3352,11 @@ export default function POSPage() {
                                                         [ ] {Object.entries(item.modifiers).map(([k, v]: [string, any]) => `${k}: ${v.name || v}`).join(', ')}
                                                     </div>
                                                 )}
+                                                {item.notes && item.notes.trim() && !(item.modifiers && item.modifiers.Catatan) && (
+                                                    <div className="text-[10px] pl-2 text-black font-extrabold">
+                                                        * Ket: {item.notes.trim()}
+                                                    </div>
+                                                )}
                                             </div>
                                         ))}
                                     </div>
@@ -3289,6 +3407,11 @@ export default function POSPage() {
                                                 {item.modifiers && Object.keys(item.modifiers).length > 0 && (
                                                     <div className="text-[9px] pl-2 text-gray-800 font-semibold italic">
                                                         [ ] {Object.entries(item.modifiers).map(([k, v]: [string, any]) => `${k}: ${v.name || v}`).join(', ')}
+                                                    </div>
+                                                )}
+                                                {item.notes && item.notes.trim() && !(item.modifiers && item.modifiers.Catatan) && (
+                                                    <div className="text-[10px] pl-2 text-black font-extrabold">
+                                                        * Ket: {item.notes.trim()}
                                                     </div>
                                                 )}
                                             </div>
