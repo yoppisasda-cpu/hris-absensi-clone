@@ -1,0 +1,24 @@
+# Dependencies & build outputs
+node_modules
+**/node_modules
+backend/dist
+web-admin/.next
+landing-page/.next
+landing-page/dist
+
+# Version control & OS junk
+.git
+.gitignore
+.DS_Store
+**/*.log
+
+# Mobile / Desktop / Print Agent artifacts (not needed for Railway Web/API builds)
+**/*.apk
+**/*.aab
+**/*.ipa
+**/*.dmg
+**/*.exe
+mobile_app
+aivola_go
+lan-print-agent
+backend/scratch
