@@ -19,6 +19,11 @@ import {
   Target
 } from 'lucide-react';
 
+interface InsightSection {
+  label: string;
+  value: string;
+}
+
 interface Insight {
   type: 'success' | 'warning' | 'danger' | 'info';
   message: string;
@@ -26,6 +31,8 @@ interface Insight {
   isPremium?: boolean;
   isLocked?: boolean;
   id?: string;
+  modalTitle?: string;
+  sections?: InsightSection[];
 }
 
 interface AIInsightsProps {
@@ -56,47 +63,28 @@ const AIInsights: React.FC<AIInsightsProps> = ({ insights, loading }) => {
   }
 
   const getDetailContent = (insight: Insight) => {
-    switch (insight.id) {
-      case 'PREMIUM_PROFIT':
-        return {
-          title: "Optimasi Margin Produk",
-          icon: <BarChart3 className="h-8 w-8 text-amber-500" />,
-          sections: [
-            { label: "Analisis HPP", value: "Terdapat kenaikan biaya bahan baku sebesar 8.5% pada kategori Kopi Arabica dalam 2 minggu terakhir." },
-            { label: "Rekomendasi Strategis", value: "Beralih ke Supplier B (Gayo Highland) dapat menurunkan cost per cup sebesar Rp 450 tanpa mengurangi kualitas." },
-            { label: "Potensi Penghematan", value: "Rp 12,450,000 / bulan" }
-          ]
-        };
-      case 'PREMIUM_STOCK':
-        return {
-          title: "Prediksi Stok & Inventori",
-          icon: <Zap className="h-8 w-8 text-red-500" />,
-          sections: [
-            { label: "Kecepatan Penjualan", value: "Item 'Susu UHT 1L' memiliki perputaran sangat cepat (85 unit/hari). Stok saat ini hanya cukup untuk 32 jam ke depan." },
-            { label: "Alert Stok", value: "Segera lakukan Repeat Order (RO) sebanyak 25 Karton hari ini untuk menghindari Lost Sales." },
-            { label: "Estimasi Stok Habis", value: "Besok, 14:00 WIB" }
-          ]
-        };
-      case 'PREMIUM_RETENTION':
-        return {
-          title: "Analisis Retensi Karyawan",
-          icon: <BrainCircuit className="h-8 w-8 text-indigo-500" />,
-           sections: [
-            { label: "Indikator Burnout", value: "Pola keterlambatan mendadak pada 4 karyawan di tim Barista menunjukkan indikasi kelelahan kerja tinggi." },
-            { label: "Rekomendasi HR", value: "Lakukan sesi 1-on-1 atau optimasi jadwal shift untuk mengurangi overtime berlebih di akhir pekan." },
-            { label: "Tingkat Risiko", value: "MEDIUM (15% Churn Risk)" }
-          ]
-        };
-      default:
-        return {
-          title: insight.message,
-          icon: <Info className="h-8 w-8 text-blue-500" />,
-          sections: [
-            { label: "Analisis Sistem", value: insight.detail },
-            { label: "Status", value: "Berjalan Normal" }
-          ]
-        };
+    const iconById =
+      insight.id === 'PREMIUM_PROFIT' ? <BarChart3 className="h-8 w-8 text-amber-500" /> :
+      insight.id === 'PREMIUM_STOCK' ? <Zap className="h-8 w-8 text-red-500" /> :
+      insight.id === 'PREMIUM_RETENTION' ? <BrainCircuit className="h-8 w-8 text-indigo-500" /> :
+      <Info className="h-8 w-8 text-blue-500" />;
+
+    if (Array.isArray(insight.sections) && insight.sections.length > 0) {
+      return {
+        title: insight.modalTitle || insight.message,
+        icon: iconById,
+        sections: insight.sections
+      };
     }
+
+    return {
+      title: insight.modalTitle || insight.message,
+      icon: iconById,
+      sections: [
+        { label: "Analisis Sistem", value: insight.detail },
+        { label: "Status", value: insight.type === 'danger' ? 'Perlu Tindakan Segera' : insight.type === 'warning' ? 'Perlu Perhatian' : 'Berjalan Normal' }
+      ]
+    };
   };
 
   return (

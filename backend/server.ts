@@ -47,7 +47,7 @@ import { spawn } from 'child_process';
 import zlib from 'zlib';
 import { initCleanupCron, runCleanup } from './cron_jobs';
 import { compareFaces } from './faceAI';
-import { getAIChatResponse, generateSubscriptionResponse, processWhatsAppOrder } from './chatAI';
+import { getAIChatResponse, generateSubscriptionResponse, processWhatsAppOrder, analyzeLaborProjectionWithAI, LaborProjectionPeriodItem, LaborProjectionSummaryPayload } from './chatAI';
 import { sendWhatsAppMessage, sendWhatsAppImage } from './whatsappAPI';
 import aiRoutes from './src/routes/ai.routes';
 import prospectRoutes from './src/routes/prospect.routes';
@@ -1367,23 +1367,23 @@ app.get('/api/sales/orders', tenantMiddleware, async (req: Request, res: Respons
     await Promise.all([
       customerIds.length > 0
         ? prisma.customerTransaction.findMany({
-            where: { companyId: tenantId, customerId: { in: customerIds } },
-            select: { customerId: true, type: true, amount: true }
-          }).then(txs => {
-            for (const tx of txs) {
-              const cur = depositMap.get(tx.customerId) || 0;
-              if (tx.type === 'DEPOSIT') depositMap.set(tx.customerId, cur + tx.amount);
-              else if (tx.type === 'DEPOSIT_REFUND' || tx.type === 'DEPOSIT_USED') depositMap.set(tx.customerId, cur - tx.amount);
-            }
-          })
+          where: { companyId: tenantId, customerId: { in: customerIds } },
+          select: { customerId: true, type: true, amount: true }
+        }).then(txs => {
+          for (const tx of txs) {
+            const cur = depositMap.get(tx.customerId) || 0;
+            if (tx.type === 'DEPOSIT') depositMap.set(tx.customerId, cur + tx.amount);
+            else if (tx.type === 'DEPOSIT_REFUND' || tx.type === 'DEPOSIT_USED') depositMap.set(tx.customerId, cur - tx.amount);
+          }
+        })
         : Promise.resolve(),
       saleIds.length > 0
         ? prisma.sale.findMany({
-            where: { companyId: tenantId, id: { in: saleIds } },
-            select: { id: true, invoiceNumber: true, status: true, totalAmount: true, paidAmount: true, dueDate: true }
-          }).then(sales => {
-            for (const s of sales) saleMap.set(s.id, s);
-          })
+          where: { companyId: tenantId, id: { in: saleIds } },
+          select: { id: true, invoiceNumber: true, status: true, totalAmount: true, paidAmount: true, dueDate: true }
+        }).then(sales => {
+          for (const s of sales) saleMap.set(s.id, s);
+        })
         : Promise.resolve()
     ]);
 
@@ -6790,7 +6790,7 @@ app.post('/api/attendance/manual', tenantMiddleware, async (req: Request, res: R
           status: normalizedStatus
         })
       }
-    }).catch(() => {});
+    }).catch(() => { });
 
     res.status(201).json(created);
   } catch (error: any) {
@@ -6905,7 +6905,7 @@ app.put('/api/attendance/:id', tenantMiddleware, async (req: Request, res: Respo
           status: normalizedStatus
         })
       }
-    }).catch(() => {});
+    }).catch(() => { });
 
     res.json(updated);
   } catch (error: any) {
@@ -6952,7 +6952,7 @@ app.delete('/api/attendance/:id', tenantMiddleware, async (req: Request, res: Re
           clockIn: existing.clockIn
         })
       }
-    }).catch(() => {});
+    }).catch(() => { });
 
     res.json({ message: 'Data absensi berhasil dihapus.' });
   } catch (error: any) {
@@ -10995,123 +10995,404 @@ app.get('/api/stats/ai-insights', tenantMiddleware, async (req: Request, res: Re
 
     const insights: any[] = [];
 
-    const today = new Date();
-    const firstDayThisMonth = new Date(today.getFullYear(), today.getMonth(), 1);
-    const yesterday = new Date(today);
-    yesterday.setDate(today.getDate() - 1);
-    const firstDayLastMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-    const lastDayLastMonth = new Date(today.getFullYear(), today.getMonth(), 0);
+    // Gunakan kalender WIB (+07:00) agar akurat di server cloud (UTC)
+    const nowDate = new Date();
+    const wibTodayStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(nowDate);
+    const [curYearWib, curMonthWib, curDayWib] = wibTodayStr.split('-').map(Number);
 
-    // 1. Finance Insight (Revenue Trend)
-    const incomeThisMonth = await prisma.income.aggregate({
-      _sum: { amount: true },
-      where: { companyId: tenantId, date: { gte: firstDayThisMonth } }
-    });
-    const incomeLastMonth = await prisma.income.aggregate({
-      _sum: { amount: true },
-      where: { companyId: tenantId, date: { gte: firstDayLastMonth, lte: lastDayLastMonth } }
-    });
+    const todayStartWIB = new Date(`${wibTodayStr}T00:00:00+07:00`);
+    const firstDayThisMonthWIB = new Date(`${curYearWib}-${String(curMonthWib).padStart(2, '0')}-01T00:00:00+07:00`);
 
-    const valThis = Number(incomeThisMonth._sum.amount || 0);
-    const valLast = Number(incomeLastMonth._sum.amount || 0);
+    // Apple-to-apple MTD: tgl 1..curDay bulan ini vs tgl 1..min(curDay, lastMonthDays) bulan lalu
+    const prevMonthDt = new Date(Date.UTC(curYearWib, curMonthWib - 2, 1));
+    const prevYearWib = prevMonthDt.getUTCFullYear();
+    const prevMonthWib = prevMonthDt.getUTCMonth() + 1;
+    const prevMonthDays = new Date(Date.UTC(prevYearWib, prevMonthWib, 0)).getUTCDate();
+    const compareDayEnd = Math.min(curDayWib, prevMonthDays);
+    const firstDayLastMonthWIB = new Date(`${prevYearWib}-${String(prevMonthWib).padStart(2, '0')}-01T00:00:00+07:00`);
+    const samePeriodLastMonthEndWIB = new Date(
+      `${prevYearWib}-${String(prevMonthWib).padStart(2, '0')}-${String(compareDayEnd).padStart(2, '0')}T23:59:59.999+07:00`
+    );
+
+    const calcAccrualNetSales = (salesRows: { totalAmount: number; SaleItem: { total: number }[]; SaleReturn: { totalRefundAmount: number }[] }[]) => {
+      let sum = 0;
+      for (const s of salesRows) {
+        const raw = s.SaleItem.length > 0
+          ? s.SaleItem.reduce((a, it) => a + (Number(it.total) || 0), 0)
+          : (Number(s.totalAmount) || 0);
+        const ret = s.SaleReturn.reduce((a, r) => a + (Number(r.totalRefundAmount) || 0), 0);
+        sum += Math.max(0, raw - ret);
+      }
+      return Math.round(sum);
+    };
+
+    const thirtyDaysLater = new Date(nowDate.getTime() + 30 * 24 * 60 * 60 * 1000);
+
+    const [
+      salesThisMtd,
+      salesLastMtd,
+      lateToday,
+      totalPresentToday,
+      lowStockItems,
+      expiringSoon
+    ] = await Promise.all([
+      prisma.sale.findMany({
+        where: {
+          companyId: tenantId,
+          date: { gte: firstDayThisMonthWIB, lte: nowDate },
+          status: { notIn: ['CANCELLED', 'PENDING', 'RETURNED', 'VOID'] }
+        },
+        select: {
+          totalAmount: true,
+          SaleItem: { select: { total: true } },
+          SaleReturn: { select: { totalRefundAmount: true } }
+        }
+      }),
+      prisma.sale.findMany({
+        where: {
+          companyId: tenantId,
+          date: { gte: firstDayLastMonthWIB, lte: samePeriodLastMonthEndWIB },
+          status: { notIn: ['CANCELLED', 'PENDING', 'RETURNED', 'VOID'] }
+        },
+        select: {
+          totalAmount: true,
+          SaleItem: { select: { total: true } },
+          SaleReturn: { select: { totalRefundAmount: true } }
+        }
+      }),
+      prisma.attendance.count({
+        where: { companyId: tenantId, status: 'LATE', clockIn: { gte: todayStartWIB } }
+      }),
+      prisma.attendance.count({
+        where: { companyId: tenantId, clockIn: { gte: todayStartWIB } }
+      }),
+      prisma.product.findMany({
+        where: {
+          companyId: tenantId,
+          isAutoDeduct: false,
+          OR: [{ trackStock: true }, { type: 'RAW_MATERIAL' }],
+          stock: { lte: 5 }
+        },
+        orderBy: { stock: 'asc' },
+        take: 3,
+        select: { name: true, stock: true, unit: true }
+      }),
+      prisma.user.count({
+        where: {
+          companyId: tenantId,
+          isActive: true,
+          contractEndDate: { gte: nowDate, lte: thirtyDaysLater }
+        }
+      })
+    ]);
+
+    // 1. Finance Insight (Apple-to-Apple MTD Accrual Revenue Trend)
+    const valThis = calcAccrualNetSales(salesThisMtd);
+    const valLast = calcAccrualNetSales(salesLastMtd);
+    const fmtIdrStd = (v: number) => `Rp ${Math.round(v || 0).toLocaleString('id-ID')}`;
 
     if (valLast > 0) {
       const diff = ((valThis - valLast) / valLast) * 100;
-      if (diff > 0) {
+      if (diff >= 0) {
         insights.push({
           type: 'success',
-          message: `Revenue Naik ${diff.toFixed(1)}%`,
-          detail: `Performa finansial bulan ini menunjukkan tren positif dibanding periode sebelumnya.`
+          message: `Omset Naik ${diff.toFixed(1)}% (MTD)`,
+          detail: `Omset tgl 1–${curDayWib} bulan ini (${fmtIdrStd(valThis)}) lebih tinggi dibanding periode sama bulan lalu (${fmtIdrStd(valLast)}).`,
+          modalTitle: 'Tren Omset Bulanan (MTD)',
+          sections: [
+            { label: `Omset Bulan Ini (Tgl 1–${curDayWib})`, value: fmtIdrStd(valThis) },
+            { label: `Periode Sama Bulan Lalu (Tgl 1–${compareDayEnd})`, value: fmtIdrStd(valLast) },
+            { label: 'Pertumbuhan', value: `+${diff.toFixed(1)}% (perbandingan apple-to-apple accrual)` }
+          ]
         });
       } else if (diff < -5) {
         insights.push({
           type: 'warning',
-          message: `Revenue Turun ${Math.abs(diff).toFixed(1)}%`,
-          detail: `Terdeteksi penurunan pemasukan. Periksa kembali efisiensi operasional atau target penjualan.`
+          message: `Omset Turun ${Math.abs(diff).toFixed(1)}% (MTD)`,
+          detail: `Omset tgl 1–${curDayWib} bulan ini (${fmtIdrStd(valThis)}) lebih rendah dibanding periode sama bulan lalu (${fmtIdrStd(valLast)}).`,
+          modalTitle: 'Tren Omset Bulanan (MTD)',
+          sections: [
+            { label: `Omset Bulan Ini (Tgl 1–${curDayWib})`, value: fmtIdrStd(valThis) },
+            { label: `Periode Sama Bulan Lalu (Tgl 1–${compareDayEnd})`, value: fmtIdrStd(valLast) },
+            { label: 'Selisih', value: `${diff.toFixed(1)}% (${fmtIdrStd(valThis - valLast)}) — evaluasi promo, ketersediaan menu, atau penagihan B2B.` }
+          ]
         });
       }
     } else if (valThis > 0) {
-      insights.push({ type: 'info', message: 'Awal Pertumbuhan', detail: 'Sistem mencatat pemasukan pertama untuk perusahaan Anda di platform ini.' });
+      insights.push({
+        type: 'info',
+        message: 'Awal Pertumbuhan Omset',
+        detail: `Sistem mencatat omset ${fmtIdrStd(valThis)} pada tgl 1–${curDayWib} bulan ini.`
+      });
     }
 
-    // 2. Attendance Insight (Daily Discipline)
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const lateToday = await prisma.attendance.count({
-      where: { companyId: tenantId, status: 'LATE', clockIn: { gte: todayStart } }
-    });
-
+    // 2. Attendance Insight (Daily Discipline - WIB)
     if (lateToday > 0) {
       insights.push({
         type: 'warning',
         message: `${lateToday} Orang Terlambat`,
-        detail: `Hari ini terpantau ada ${lateToday} staf yang datang tidak sesuai jam masuk. Perlu pengawasan lebih.`
+        detail: `Hari ini (WIB) terpantau ${lateToday} dari ${totalPresentToday} staf hadir datang terlambat. Perlu pengawasan shift.`
       });
-    } else {
-      const totalPresentToday = await prisma.attendance.count({
-        where: { companyId: tenantId, clockIn: { gte: todayStart } }
+    } else if (totalPresentToday > 0) {
+      insights.push({
+        type: 'success',
+        message: 'Kedisiplinan Sempurna',
+        detail: `Seluruh ${totalPresentToday} staf yang hadir hari ini (WIB) datang tepat waktu.`
       });
-      if (totalPresentToday > 0) {
-        insights.push({
-          type: 'success',
-          message: 'Kedisiplinan Sempurna',
-          detail: 'Seluruh tim yang hadir hari ini datang tepat waktu. Budaya kerja yang sangat baik!'
-        });
-      }
     }
 
-    // 3. Stock Insight (Inventory Health)
-    const lowStockItems = await prisma.product.findMany({
-      where: { companyId: tenantId, stock: { lte: 5 }, isAutoDeduct: false, trackStock: true },
-      take: 1
-    });
-
+    // 3. Stock Insight (Inventory Health - Tracked + Raw Material)
     if (lowStockItems.length > 0) {
+      const topLow = lowStockItems[0];
       insights.push({
         type: 'warning',
         message: 'Stok Item Menipis',
-        detail: `Item '${lowStockItems[0].name}' tersisa sedikit (${lowStockItems[0].stock}). Segera lakukan restok.`
+        detail: `Item '${topLow.name}' tersisa ${Math.round(topLow.stock).toLocaleString('id-ID')} ${topLow.unit || 'Pcs'}${lowStockItems.length > 1 ? ` (+${lowStockItems.length - 1} item lain ≤ 5)` : ''}. Segera cek stok / restok.`
       });
     }
 
     // SECURITY FILTER: Limit AI Insights for POS_VIEWER
     if (userRole === 'POS_VIEWER') {
-      // Remove attendance/HR insights, only keep Sales/Stock
       const filtered = insights.filter(ins => !ins.message.includes('Terlambat') && !ins.message.includes('Kedisiplinan'));
       return res.json(filtered);
     }
 
-    // 4. Contract Insight (HR Risk)
-    const thirtyDaysLater = new Date(today.getTime() + 30 * 24 * 60 * 60 * 1000);
-    const expiringSoon = await prisma.user.count({
-      where: {
-        companyId: tenantId,
-        contractEndDate: {
-          gte: today,
-          lte: thirtyDaysLater
-        }
-      }
-    });
-
+    // 4. Contract Insight (Active Employees Only)
     if (expiringSoon > 0) {
       insights.push({
         type: 'warning',
         message: `${expiringSoon} Kontrak Akan Berakhir`,
-        detail: `Terdapat ${expiringSoon} karyawan yang kontraknya berakhir dalam 30 hari ke depan. Siapkan review!`
+        detail: `Terdapat ${expiringSoon} karyawan aktif yang kontraknya berakhir dalam 30 hari ke depan. Siapkan review!`
       });
     }
 
-    // --- PREMIUM INSIGHTS STORE (POINT 5) ---
+    // --- PREMIUM INSIGHTS STORE (100% REAL DATABASE ANALYTICS) ---
+    const nowWibMs = Date.now();
+    const thirtyDaysAgoWib = new Date(nowWibMs - 30 * 24 * 60 * 60 * 1000);
+    const fourteenDaysAgoWib = new Date(nowWibMs - 14 * 24 * 60 * 60 * 1000);
+    const formatIdrCompact = (val: number) => `Rp ${Math.round(val || 0).toLocaleString('id-ID')}`;
 
-    // 5. Premium: Profitability Analysis
-    if (purchased.includes('PREMIUM_PROFIT')) {
-      insights.push({
-        type: 'success',
-        isPremium: true,
-        id: 'PREMIUM_PROFIT',
-        message: 'AI: Optimalisasi Margin',
-        detail: 'Berdasarkan korelasi HPP dan Penjualan, Anda bisa menghemat 12% biaya dengan beralih ke Vendor Bahan Baku alternatif.'
-      });
+    const needProfit = purchased.includes('PREMIUM_PROFIT');
+    const needRetention = purchased.includes('PREMIUM_RETENTION') && userRole !== 'POS_VIEWER';
+    const needStock = purchased.includes('PREMIUM_STOCK');
+
+    const [
+      recentSalesForProfit,
+      activeUsersForRetention,
+      recentLateAttendances,
+      recentOvertimes,
+      recentSickLeaves,
+      trackedProductsForStock
+    ] = await Promise.all([
+      needProfit
+        ? prisma.sale.findMany({
+          where: {
+            companyId: tenantId,
+            date: { gte: thirtyDaysAgoWib },
+            status: { notIn: ['CANCELLED', 'PENDING', 'RETURNED', 'VOID'] }
+          },
+          select: {
+            totalAmount: true,
+            totalCogs: true,
+            SaleItem: {
+              select: {
+                productId: true,
+                quantity: true,
+                total: true,
+                product: {
+                  select: {
+                    name: true,
+                    costPrice: true,
+                    price: true,
+                    category: { select: { name: true } }
+                  }
+                }
+              }
+            },
+            SaleReturn: { select: { totalRefundAmount: true } }
+          }
+        })
+        : Promise.resolve([]),
+      needRetention
+        ? prisma.user.findMany({
+          where: { companyId: tenantId, isActive: true },
+          select: { id: true, name: true, division: true, jobTitle: true }
+        })
+        : Promise.resolve([]),
+      needRetention
+        ? prisma.attendance.findMany({
+          where: {
+            companyId: tenantId,
+            status: 'LATE',
+            clockIn: { gte: thirtyDaysAgoWib }
+          },
+          select: { userId: true }
+        })
+        : Promise.resolve([]),
+      needRetention
+        ? prisma.overtimeRequest.findMany({
+          where: {
+            companyId: tenantId,
+            status: 'APPROVED',
+            date: { gte: thirtyDaysAgoWib }
+          },
+          select: { userId: true, durationHours: true }
+        })
+        : Promise.resolve([]),
+      needRetention
+        ? prisma.leaveRequest.findMany({
+          where: {
+            companyId: tenantId,
+            status: 'APPROVED',
+            type: 'SICK',
+            startDate: { gte: thirtyDaysAgoWib }
+          },
+          select: { userId: true }
+        })
+        : Promise.resolve([]),
+      needStock
+        ? prisma.product.findMany({
+          where: {
+            companyId: tenantId,
+            isAutoDeduct: false,
+            OR: [
+              { trackStock: true },
+              { type: 'RAW_MATERIAL' }
+            ]
+          },
+          select: {
+            id: true,
+            name: true,
+            stock: true,
+            minStock: true,
+            unit: true,
+            purchaseUnit: true,
+            purchaseFactor: true
+          }
+        })
+        : Promise.resolve([])
+    ]);
+
+    // 5. Premium: Profitability Analysis (Real 30-day Sales & COGS)
+    if (needProfit) {
+      let totalRev30 = 0;
+      let totalCogs30 = 0;
+      const productPerf = new Map<number, { name: string; category: string; revenue: number; cogs: number; qty: number }>();
+
+      for (const sale of recentSalesForProfit) {
+        const rawRev = sale.SaleItem.length > 0
+          ? sale.SaleItem.reduce((s, it) => s + (Number(it.total) || 0), 0)
+          : (Number(sale.totalAmount) || 0);
+        const refunded = sale.SaleReturn.reduce((s, r) => s + (Number(r.totalRefundAmount) || 0), 0);
+        const netRev = Math.max(0, rawRev - refunded);
+        totalRev30 += netRev;
+
+        let itemCogsSum = 0;
+        for (const it of sale.SaleItem) {
+          const qty = Number(it.quantity) || 0;
+          const itemRev = Number(it.total) || 0;
+          const unitCost = Number(it.product?.costPrice) || 0;
+          const itemCogs = qty * unitCost;
+          itemCogsSum += itemCogs;
+
+          if (it.productId && it.product) {
+            const cur = productPerf.get(it.productId) || {
+              name: it.product.name,
+              category: it.product.category?.name || 'Umum',
+              revenue: 0,
+              cogs: 0,
+              qty: 0
+            };
+            cur.revenue += itemRev;
+            cur.cogs += itemCogs;
+            cur.qty += qty;
+            productPerf.set(it.productId, cur);
+          }
+        }
+        const saleCogs = Number(sale.totalCogs) > 0 ? Number(sale.totalCogs) : itemCogsSum;
+        totalCogs30 += saleCogs;
+      }
+
+      if (totalRev30 === 0) {
+        insights.push({
+          type: 'info',
+          isPremium: true,
+          id: 'PREMIUM_PROFIT',
+          message: 'AI: Optimalisasi Margin',
+          detail: 'Belum ada transaksi penjualan dalam 30 hari terakhir untuk dianalisis marginnya.',
+          modalTitle: 'Optimasi Margin Produk',
+          sections: [
+            { label: 'Analisis HPP (30 Hari)', value: 'Belum ditemukan transaksi penjualan dalam 30 hari terakhir.' },
+            { label: 'Rekomendasi Strategis', value: 'Pastikan transaksi POS atau Invoice B2B dan HPP (Cost Price) produk sudah tercatat agar analisis margin berjalan otomatis.' },
+            { label: 'Potensi Penghematan', value: 'Menunggu data penjualan & HPP' }
+          ]
+        });
+      } else if (totalCogs30 === 0) {
+        insights.push({
+          type: 'info',
+          isPremium: true,
+          id: 'PREMIUM_PROFIT',
+          message: 'AI: HPP Produk Belum Lengkap',
+          detail: `Omset 30 hari terakhir ${formatIdrCompact(totalRev30)}, namun HPP produk masih Rp 0. Lengkapi HPP untuk analisis margin.`,
+          modalTitle: 'Optimasi Margin Produk',
+          sections: [
+            { label: 'Analisis HPP (30 Hari)', value: `Total omset 30 hari terakhir mencapai ${formatIdrCompact(totalRev30)}, tetapi nilai HPP (Cost Price / Resep BOM) pada produk terjual masih Rp 0.` },
+            { label: 'Rekomendasi Strategis', value: 'Isi harga modal (Cost Price) atau Resep BOM pada produk utama di menu Inventaris agar sistem dapat menghitung margin kotor & rekomendasi efisiensi secara akurat.' },
+            { label: 'Potensi Penghematan', value: 'Aktif otomatis setelah HPP produk diisi' }
+          ]
+        });
+      } else {
+        const grossProfit30 = totalRev30 - totalCogs30;
+        const grossMarginPct = (grossProfit30 / totalRev30) * 100;
+        const productsWithCost = Array.from(productPerf.values())
+          .filter(p => p.revenue > 0 && p.cogs > 0)
+          .sort((a, b) => b.revenue - a.revenue);
+
+        const top15 = productsWithCost.slice(0, 15).map(p => ({
+          ...p,
+          profit: p.revenue - p.cogs,
+          marginPct: ((p.revenue - p.cogs) / p.revenue) * 100
+        }));
+
+        const lowestMarginItem = [...top15].sort((a, b) => a.marginPct - b.marginPct)[0];
+        const starItem = [...top15].sort((a, b) => b.profit - a.profit)[0];
+        const savingTarget5Pct = totalCogs30 * 0.05;
+
+        const profitType = grossMarginPct >= 35 ? 'success' : grossMarginPct >= 20 ? 'warning' : 'danger';
+        const shortDetail = lowestMarginItem
+          ? `Margin kotor 30 hari: ${grossMarginPct.toFixed(1)}% (Omset ${formatIdrCompact(totalRev30)}). Item terlaris bermargin terendah: '${lowestMarginItem.name}' (${lowestMarginItem.marginPct.toFixed(1)}%).`
+          : `Margin kotor 30 hari: ${grossMarginPct.toFixed(1)}% dari omset ${formatIdrCompact(totalRev30)} dengan HPP ${formatIdrCompact(totalCogs30)}.`;
+
+        insights.push({
+          type: profitType,
+          isPremium: true,
+          id: 'PREMIUM_PROFIT',
+          message: `AI: Margin Kotor ${grossMarginPct.toFixed(1)}%`,
+          detail: shortDetail,
+          modalTitle: 'Optimasi Margin Produk',
+          sections: [
+            {
+              label: 'Analisis HPP & Margin (30 Hari)',
+              value: `Omset 30 hari: ${formatIdrCompact(totalRev30)} | Total HPP: ${formatIdrCompact(totalCogs30)} | Laba Kotor: ${formatIdrCompact(grossProfit30)} (${grossMarginPct.toFixed(1)}%).${lowestMarginItem ? ` Di antara produk terlaris, '${lowestMarginItem.name}' memiliki margin terendah (${lowestMarginItem.marginPct.toFixed(1)}%, terjual ${Math.round(lowestMarginItem.qty).toLocaleString('id-ID')} unit).` : ''}`
+            },
+            {
+              label: 'Rekomendasi Strategis',
+              value: lowestMarginItem && starItem && lowestMarginItem.name !== starItem.name
+                ? `Review harga beli bahan baku / takaran BOM untuk '${lowestMarginItem.name}' atau evaluasi harga jualnya. Dorong upsell & bundling produk penyumbang laba terbesar '${starItem.name}' (margin ${starItem.marginPct.toFixed(1)}%, laba ${formatIdrCompact(starItem.profit)}).`
+                : `Audit harga beli supplier pada komponen HPP terbesar dan pertimbangkan paket bundling untuk menaikkan margin rata-rata transaksi.`
+            },
+            {
+              label: 'Potensi Kenaikan Laba (Efisiensi 5% HPP)',
+              value: `${formatIdrCompact(savingTarget5Pct)} / bulan (setara +${((savingTarget5Pct / totalRev30) * 100).toFixed(1)}% margin kotor)`
+            }
+          ]
+        });
+      }
     } else {
       insights.push({
         type: 'info',
@@ -11123,16 +11404,128 @@ app.get('/api/stats/ai-insights', tenantMiddleware, async (req: Request, res: Re
       });
     }
 
-    // 6. Premium: Retention Risk
-    if (purchased.includes('PREMIUM_RETENTION')) {
-      insights.push({
-        type: 'warning',
-        isPremium: true,
-        id: 'PREMIUM_RETENTION',
-        message: 'AI: Deteksi Burnout',
-        detail: 'Terdeteksi peningkatan pola keterlambatan dan cuti di departemen Operasional. Risiko pengunduran diri meningkat 15%.'
-      });
-    } else {
+    // 6. Premium: Retention & Burnout Risk (Real 30-day Attendance, Overtime & Sick Leave)
+    if (needRetention) {
+      const lateMap = new Map<number, number>();
+      for (const a of recentLateAttendances) {
+        lateMap.set(a.userId, (lateMap.get(a.userId) || 0) + 1);
+      }
+      const otMap = new Map<number, number>();
+      for (const o of recentOvertimes) {
+        otMap.set(o.userId, (otMap.get(o.userId) || 0) + (Number(o.durationHours) || 0));
+      }
+      const sickMap = new Map<number, number>();
+      for (const l of recentSickLeaves) {
+        sickMap.set(l.userId, (sickMap.get(l.userId) || 0) + 1);
+      }
+
+      const activeCount = activeUsersForRetention.length;
+      const atRiskList = activeUsersForRetention
+        .map(u => {
+          const lateCount = lateMap.get(u.id) || 0;
+          const otHours = Number((otMap.get(u.id) || 0).toFixed(1));
+          const sickCount = sickMap.get(u.id) || 0;
+          const isAtRisk = lateCount >= 3 || otHours >= 15 || sickCount >= 2 || (lateCount >= 2 && otHours >= 8);
+          const score = lateCount * 2 + otHours / 4 + sickCount * 3;
+          return {
+            name: u.name,
+            division: (u.division || u.jobTitle || 'OPERASIONAL').trim().toUpperCase(),
+            lateCount,
+            otHours,
+            sickCount,
+            isAtRisk,
+            score
+          };
+        })
+        .filter(u => u.isAtRisk)
+        .sort((a, b) => b.score - a.score);
+
+      const riskCount = atRiskList.length;
+      const riskPct = activeCount > 0 ? Math.round((riskCount / activeCount) * 100) : 0;
+      const riskLevel = riskPct >= 25 ? 'TINGGI' : riskCount > 0 ? 'SEDANG' : 'RENDAH';
+
+      if (activeCount === 0) {
+        insights.push({
+          type: 'info',
+          isPremium: true,
+          id: 'PREMIUM_RETENTION',
+          message: 'AI: Analisis Retensi Karyawan',
+          detail: 'Belum ada karyawan aktif yang tercatat untuk dianalisis pola absensi & lemburnya.',
+          modalTitle: 'Analisis Retensi Karyawan',
+          sections: [
+            { label: 'Indikator Burnout (30 Hari)', value: 'Belum ada data karyawan aktif pada perusahaan ini.' },
+            { label: 'Rekomendasi HR', value: 'Tambahkan data karyawan aktif dan jadwal shift untuk mulai memantau risiko burnout secara otomatis.' },
+            { label: 'Tingkat Risiko', value: 'BELUM ADA DATA' }
+          ]
+        });
+      } else if (riskCount === 0) {
+        const totalLate30 = recentLateAttendances.length;
+        const totalOt30 = Number(recentOvertimes.reduce((s, o) => s + (Number(o.durationHours) || 0), 0).toFixed(1));
+        insights.push({
+          type: 'success',
+          isPremium: true,
+          id: 'PREMIUM_RETENTION',
+          message: 'AI: Retensi Tim Sehat',
+          detail: `Tidak ditemukan indikasi burnout pada ${activeCount} karyawan aktif dalam 30 hari terakhir.`,
+          modalTitle: 'Analisis Retensi Karyawan',
+          sections: [
+            {
+              label: 'Indikator Burnout (30 Hari)',
+              value: `Dari ${activeCount} karyawan aktif, tidak ada yang mengalami keterlambatan berulang (≥3x), lembur berlebih (≥15 jam), atau izin sakit berulang (≥2x). Total tercatat ${totalLate30} keterlambatan dan ${totalOt30} jam lembur approved.`
+            },
+            {
+              label: 'Rekomendasi HR',
+              value: 'Pertahankan distribusi jadwal shift dan beban kerja saat ini. Lakukan check-in singkat bulanan untuk menjaga kepuasan & retensi tim.'
+            },
+            {
+              label: 'Tingkat Risiko',
+              value: `RENDAH (0% — 0 dari ${activeCount} karyawan aktif berisiko)`
+            }
+          ]
+        });
+      } else {
+        const divCounts = new Map<string, number>();
+        for (const u of atRiskList) {
+          divCounts.set(u.division, (divCounts.get(u.division) || 0) + 1);
+        }
+        const topDivs = Array.from(divCounts.entries())
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 2)
+          .map(([d, c]) => `${d} (${c} org)`)
+          .join(', ');
+
+        const topSamples = atRiskList.slice(0, 4).map(u => {
+          const tags: string[] = [];
+          if (u.lateCount > 0) tags.push(`${u.lateCount}x telat`);
+          if (u.otHours > 0) tags.push(`${u.otHours} jam lembur`);
+          if (u.sickCount > 0) tags.push(`${u.sickCount}x sakit`);
+          return `${u.name} (${tags.join(', ')})`;
+        }).join('; ');
+
+        const dominantOt = atRiskList.filter(u => u.otHours >= 15).length;
+        const dominantLate = atRiskList.filter(u => u.lateCount >= 3).length;
+        const hrRec = dominantOt >= dominantLate
+          ? `Lakukan pemerataan jadwal shift dan batasi jam lembur berulang pada divisi ${topDivs} agar kelelahan tidak memicu resign.`
+          : `Lakukan sesi 1-on-1 dengan karyawan yang sering terlambat di divisi ${topDivs} untuk mengecek kendala jadwal shift, kelelahan, atau motivasi kerja.`;
+
+        insights.push({
+          type: riskLevel === 'TINGGI' ? 'danger' : 'warning',
+          isPremium: true,
+          id: 'PREMIUM_RETENTION',
+          message: `AI: Deteksi Burnout (${riskCount} Karyawan)`,
+          detail: `Terdeteksi sinyal kelelahan/keterlambatan pada ${riskCount} dari ${activeCount} karyawan aktif (terbanyak di ${topDivs}).`,
+          modalTitle: 'Analisis Retensi Karyawan',
+          sections: [
+            {
+              label: 'Indikator Burnout (30 Hari)',
+              value: `Terdeteksi ${riskCount} karyawan aktif dengan pola keterlambatan berulang, lembur tinggi, atau sakit berulang (dominan di ${topDivs}): ${topSamples}${riskCount > 4 ? `, dan ${riskCount - 4} lainnya` : ''}.`
+            },
+            { label: 'Rekomendasi HR', value: hrRec },
+            { label: 'Tingkat Risiko', value: `${riskLevel} (${riskPct}% — ${riskCount} dari ${activeCount} karyawan aktif)` }
+          ]
+        });
+      }
+    } else if (userRole !== 'POS_VIEWER') {
       insights.push({
         type: 'info',
         isPremium: true,
@@ -11143,15 +11536,152 @@ app.get('/api/stats/ai-insights', tenantMiddleware, async (req: Request, res: Re
       });
     }
 
-    // 7. Premium: Smart Stock Forecasting
-    if (purchased.includes('PREMIUM_STOCK')) {
-      insights.push({
-        type: 'danger',
-        isPremium: true,
-        id: 'PREMIUM_STOCK',
-        message: 'AI: Prediksi Stok Habis',
-        detail: 'Berdasarkan kecepatan penjualan 7 hari terakhir, 5 item utama Anda akan habis dalam 48 jam ke depan.'
+    // 7. Premium: Smart Stock Forecasting (Real 14-day StockTransaction OUT velocity + Current Stock)
+    if (needStock) {
+      const trackedIds = trackedProductsForStock.map(p => p.id);
+      const outGroups = trackedIds.length > 0
+        ? await prisma.stockTransaction.groupBy({
+          by: ['productId'],
+          where: {
+            productId: { in: trackedIds },
+            type: 'OUT',
+            date: { gte: fourteenDaysAgoWib }
+          },
+          _sum: { quantity: true }
+        })
+        : [];
+
+      const outByProduct = new Map<number, number>();
+      for (const g of outGroups) {
+        outByProduct.set(g.productId, Math.abs(Number(g._sum.quantity || 0)));
+      }
+
+      const formatQtyUnit = (qty: number, unit: string) => {
+        const rounded = qty >= 100 ? Math.round(qty) : Number(qty.toFixed(1));
+        return `${rounded.toLocaleString('id-ID')} ${unit || 'Pcs'}`;
+      };
+
+      const evaluatedStock = trackedProductsForStock.map(p => {
+        const stock = Number(p.stock) || 0;
+        const minStock = Number(p.minStock) || 0;
+        const out14 = outByProduct.get(p.id) || 0;
+        const dailyBurn = out14 / 14;
+        const daysLeft = dailyBurn > 0
+          ? (stock <= 0 ? 0 : stock / dailyBurn)
+          : (stock <= 0 ? 0 : (minStock > 0 && stock <= minStock ? 3 : Infinity));
+
+        const target7Days = dailyBurn > 0 ? dailyBurn * 7 : Math.max(minStock * 2, 10);
+        const suggestedOrderBase = Math.max(1, Math.ceil(target7Days - Math.max(0, stock)));
+        const purchaseFactor = Number(p.purchaseFactor) || 1;
+        const suggestedOrderLabel = purchaseFactor > 1 && p.purchaseUnit && p.purchaseUnit !== p.unit
+          ? `${Math.ceil(suggestedOrderBase / purchaseFactor).toLocaleString('id-ID')} ${p.purchaseUnit} (±${formatQtyUnit(suggestedOrderBase, p.unit)})`
+          : formatQtyUnit(suggestedOrderBase, p.unit);
+
+        const isUrgent = (dailyBurn > 0 && daysLeft <= 5) || (stock <= 0 && (dailyBurn > 0 || minStock > 0)) || (minStock > 0 && stock <= minStock);
+        return {
+          ...p,
+          stock,
+          minStock,
+          dailyBurn,
+          daysLeft,
+          suggestedOrderLabel,
+          isUrgent
+        };
       });
+
+      const urgentItems = evaluatedStock
+        .filter(p => p.isUrgent)
+        .sort((a, b) => {
+          // Prioritaskan item yang benar-benar ada pemakaian harian (dailyBurn > 0), lalu daysLeft terpendek
+          const aMoving = a.dailyBurn > 0 ? 0 : 1;
+          const bMoving = b.dailyBurn > 0 ? 0 : 1;
+          if (aMoving !== bMoving) return aMoving - bMoving;
+          if (a.daysLeft !== b.daysLeft) return a.daysLeft - b.daysLeft;
+          return b.dailyBurn - a.dailyBurn;
+        });
+
+      if (trackedProductsForStock.length === 0) {
+        insights.push({
+          type: 'info',
+          isPremium: true,
+          id: 'PREMIUM_STOCK',
+          message: 'AI: Prediksi Stok Inventori',
+          detail: 'Belum ada produk dengan pelacakan stok aktif (Track Stock) untuk diprediksi.',
+          modalTitle: 'Prediksi Stok & Inventori',
+          sections: [
+            { label: 'Kecepatan Pemakaian (14 Hari)', value: 'Belum ada item produk/bahan baku dengan opsi Track Stock aktif.' },
+            { label: 'Alert Stok', value: 'Aktifkan Track Stock & Stok Minimum pada bahan baku/produk utama di menu Inventaris agar prediksi otomatis berjalan.' },
+            { label: 'Estimasi Stok Habis', value: 'Menunggu konfigurasi Track Stock' }
+          ]
+        });
+      } else if (urgentItems.length === 0) {
+        const fastestMoving = [...evaluatedStock]
+          .filter(p => p.dailyBurn > 0)
+          .sort((a, b) => b.dailyBurn - a.dailyBurn)[0];
+
+        insights.push({
+          type: 'success',
+          isPremium: true,
+          id: 'PREMIUM_STOCK',
+          message: 'AI: Stok Terpantau Aman',
+          detail: `Seluruh ${trackedProductsForStock.length} item terpantau memiliki cadangan stok di atas batas kritis (> 5 hari).`,
+          modalTitle: 'Prediksi Stok & Inventori',
+          sections: [
+            {
+              label: 'Kecepatan Pemakaian (14 Hari)',
+              value: fastestMoving
+                ? `Item paling cepat bergerak adalah '${fastestMoving.name}' (${formatQtyUnit(fastestMoving.dailyBurn, fastestMoving.unit)}/hari) dengan sisa stok ${formatQtyUnit(fastestMoving.stock, fastestMoving.unit)} (±${Math.round(fastestMoving.daysLeft)} hari).`
+                : `Memantau ${trackedProductsForStock.length} item aktif; belum ada lonjakan pemakaian yang mendekati batas kritis.`
+            },
+            { label: 'Alert Stok', value: 'Tidak ada item yang memerlukan Purchase Order darurat hari ini.' },
+            { label: 'Estimasi Stok Habis', value: 'Aman (> 5 hari untuk seluruh item aktif)' }
+          ]
+        });
+      } else {
+        const top = urgentItems[0];
+        const critical72h = urgentItems.filter(p => p.daysLeft <= 3).length;
+        const top3Rec = urgentItems
+          .slice(0, 3)
+          .map(p => `'${p.name}' (order ±${p.suggestedOrderLabel})`)
+          .join(', ');
+
+        const etaText = top.stock <= 0
+          ? `Sudah habis / minus (${formatQtyUnit(top.stock, top.unit)})`
+          : top.dailyBurn > 0
+            ? (top.daysLeft < 2
+              ? `±${Math.max(1, Math.round(top.daysLeft * 24))} jam lagi`
+              : `±${top.daysLeft.toFixed(1)} hari lagi`)
+            : `Di bawah batas minimum (${formatQtyUnit(top.stock, top.unit)} / min ${formatQtyUnit(top.minStock, top.unit)})`;
+
+        insights.push({
+          type: critical72h > 0 ? 'danger' : 'warning',
+          isPremium: true,
+          id: 'PREMIUM_STOCK',
+          message: critical72h > 0
+            ? `AI: ${critical72h} Item Stok Kritis`
+            : `AI: ${urgentItems.length} Item Perlu Restok`,
+          detail: top.dailyBurn > 0
+            ? `Berdasarkan pemakaian 14 hari terakhir, '${top.name}' tersisa ${formatQtyUnit(top.stock, top.unit)} (${etaText})${urgentItems.length > 1 ? ` dan ${urgentItems.length - 1} item lainnya perlu restok.` : '.'}`
+            : `'${top.name}' berada di bawah batas minimum (${formatQtyUnit(top.stock, top.unit)})${urgentItems.length > 1 ? ` bersama ${urgentItems.length - 1} item lainnya.` : '.'}`,
+          modalTitle: 'Prediksi Stok & Inventori',
+          sections: [
+            {
+              label: 'Kecepatan Pemakaian (14 Hari)',
+              value: top.dailyBurn > 0
+                ? `Item '${top.name}' rata-rata terpakai ${formatQtyUnit(top.dailyBurn, top.unit)}/hari dengan sisa stok saat ini ${formatQtyUnit(top.stock, top.unit)}. Total ada ${urgentItems.length} item yang mendekati habis/batas minimum.`
+                : `Item '${top.name}' saat ini tersisa ${formatQtyUnit(top.stock, top.unit)} (batas minimum ${formatQtyUnit(top.minStock, top.unit)}). Total ada ${urgentItems.length} item perlu restok.`
+            },
+            {
+              label: 'Rekomendasi Repeat Order (7 Hari)',
+              value: `Segera buat PO untuk: ${top3Rec}${urgentItems.length > 3 ? `, dan ${urgentItems.length - 3} item lainnya di menu Inventaris.` : '.'}`
+            },
+            {
+              label: 'Estimasi Stok Habis (Paling Mendesak)',
+              value: `${top.name}: ${etaText}`
+            }
+          ]
+        });
+      }
     } else {
       insights.push({
         type: 'info',
@@ -12400,15 +12930,1240 @@ app.post('/api/chat/message', async (req: Request, res: Response) => {
   }
 });
 
-// C1.2.5 Landing Page AI Chatbot Endpoint
+// C1.2.4.5 Daily AI Quota Engine (2x / hari WIB per perusahaan, tersimpan di AuditLog)
+const AI_DAILY_QUOTA_PER_COMPANY = 2;
+const AI_QUOTA_EXCEEDED_MESSAGE = 'Kuota AI harian Anda sudah habis. Silakan coba lagi besok.';
+const publicAiQuotaByIp = new Map<string, { date: string; count: number }>();
+
+function getWibTodayBounds(): { wibTodayStr: string; todayStartWIB: Date } {
+  const wibTodayStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
+  return {
+    wibTodayStr,
+    todayStartWIB: new Date(`${wibTodayStr}T00:00:00+07:00`)
+  };
+}
+
+async function getDailyAIQuotaStatus(companyId: number): Promise<{ used: number; limit: number; remaining: number }> {
+  const { todayStartWIB } = getWibTodayBounds();
+  const used = await prisma.auditLog.count({
+    where: {
+      companyId,
+      action: 'AI_USAGE',
+      createdAt: { gte: todayStartWIB }
+    }
+  });
+  return {
+    used,
+    limit: AI_DAILY_QUOTA_PER_COMPANY,
+    remaining: Math.max(0, AI_DAILY_QUOTA_PER_COMPANY - used)
+  };
+}
+
+async function checkAndConsumeDailyAIQuota(
+  companyId: number,
+  userId: number | null,
+  source: 'AI_CHAT' | 'LABOR_AI_ANALYZE'
+): Promise<{ allowed: boolean; used: number; limit: number; remaining: number }> {
+  const { wibTodayStr, todayStartWIB } = getWibTodayBounds();
+  const usedBefore = await prisma.auditLog.count({
+    where: {
+      companyId,
+      action: 'AI_USAGE',
+      createdAt: { gte: todayStartWIB }
+    }
+  });
+  if (usedBefore >= AI_DAILY_QUOTA_PER_COMPANY) {
+    return {
+      allowed: false,
+      used: usedBefore,
+      limit: AI_DAILY_QUOTA_PER_COMPANY,
+      remaining: 0
+    };
+  }
+  await prisma.auditLog.create({
+    data: {
+      companyId,
+      userId: userId || null,
+      action: 'AI_USAGE',
+      entity: 'AivolaMind',
+      entityId: source,
+      details: JSON.stringify({ dateWib: wibTodayStr, source })
+    }
+  });
+  const usedAfter = usedBefore + 1;
+  return {
+    allowed: true,
+    used: usedAfter,
+    limit: AI_DAILY_QUOTA_PER_COMPANY,
+    remaining: Math.max(0, AI_DAILY_QUOTA_PER_COMPANY - usedAfter)
+  };
+}
+
+async function resolveOptionalTenantForAI(req: Request): Promise<{ tenantId: number | null; userId: number | null }> {
+  try {
+    const authHeader = req.headers['authorization'];
+    const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : '';
+    if (!token || token === 'null' || token === 'undefined') {
+      return { tenantId: null, userId: null };
+    }
+    const decoded = jwt.verify(token, JWT_SECRET) as any;
+    let tenantId = Number(decoded.companyId);
+    const userId = Number(decoded.userId) || null;
+    const targetTenantHeader = req.headers['x-tenant-id'];
+    if (targetTenantHeader) {
+      const requestedId = parseInt(String(targetTenantHeader), 10);
+      if (!isNaN(requestedId) && requestedId > 0) {
+        if (decoded.role === 'SUPERADMIN') {
+          tenantId = requestedId;
+        } else if ((decoded.role === 'OWNER' || decoded.role === 'MANAGER') && requestedId !== tenantId && userId) {
+          const access = await prisma.userAccess.findUnique({
+            where: { userId_companyId: { userId, companyId: requestedId } }
+          });
+          if (access) tenantId = requestedId;
+        }
+      }
+    }
+    return { tenantId: Number.isFinite(tenantId) && tenantId > 0 ? tenantId : null, userId };
+  } catch {
+    return { tenantId: null, userId: null };
+  }
+}
+
+// C1.2.5 Landing Page & Executive AI Advisor Chatbot Endpoint
 app.post('/api/ai/chat', async (req: Request, res: Response) => {
   try {
-    const { message, history } = req.body;
-    const aiResponseContent = await getAIChatResponse(message, history || []);
-    res.json({ reply: aiResponseContent });
+    const { message, history, context } = req.body;
+    if (!message || typeof message !== 'string' || !message.trim()) {
+      return res.status(400).json({ error: 'Pesan tidak boleh kosong.' });
+    }
+
+    // Cek & konsumsi kuota AI harian (maks. 2x / hari WIB per perusahaan; atau per IP untuk publik)
+    const { tenantId, userId } = await resolveOptionalTenantForAI(req);
+    let quotaInfo: { used: number; limit: number; remaining: number };
+    if (tenantId) {
+      const q = await checkAndConsumeDailyAIQuota(tenantId, userId, 'AI_CHAT');
+      quotaInfo = { used: q.used, limit: q.limit, remaining: q.remaining };
+      if (!q.allowed) {
+        return res.status(200).json({
+          reply: AI_QUOTA_EXCEEDED_MESSAGE,
+          quotaExceeded: true,
+          quota: quotaInfo
+        });
+      }
+    } else {
+      const { wibTodayStr } = getWibTodayBounds();
+      const ipKey = String(req.headers['x-forwarded-for'] || req.ip || 'anonymous').split(',')[0].trim();
+      const rec = publicAiQuotaByIp.get(ipKey);
+      const currentCount = rec && rec.date === wibTodayStr ? rec.count : 0;
+      if (currentCount >= AI_DAILY_QUOTA_PER_COMPANY) {
+        return res.status(200).json({
+          reply: AI_QUOTA_EXCEEDED_MESSAGE,
+          quotaExceeded: true,
+          quota: { used: currentCount, limit: AI_DAILY_QUOTA_PER_COMPANY, remaining: 0 }
+        });
+      }
+      publicAiQuotaByIp.set(ipKey, { date: wibTodayStr, count: currentCount + 1 });
+      quotaInfo = {
+        used: currentCount + 1,
+        limit: AI_DAILY_QUOTA_PER_COMPANY,
+        remaining: Math.max(0, AI_DAILY_QUOTA_PER_COMPANY - (currentCount + 1))
+      };
+    }
+
+    const sanitizedMessage = message.trim().slice(0, 4000);
+    const sanitizedHistory = Array.isArray(history) ? history.slice(-20) : [];
+    const aiResponseContent = await getAIChatResponse(
+      sanitizedMessage,
+      sanitizedHistory,
+      context && typeof context === 'object' ? context : undefined
+    );
+    res.json({ reply: aiResponseContent, quotaExceeded: false, quota: quotaInfo });
   } catch (error: any) {
-    console.error('Landing Page AI Error:', error);
-    res.status(500).json({ error: 'Gagal menghubungi AI' });
+    console.error('Landing Page / Advisor AI Error:', error);
+    res.status(200).json({ reply: AI_QUOTA_EXCEEDED_MESSAGE, quotaExceeded: true });
+  }
+});
+
+// C1.2.6 Executive Labor Cost vs Omset Projection Engine & AI Analyzer
+const MONTH_LABELS_ID = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+function formatPeriodKey(year: number, month: number): string {
+  return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+function formatPeriodLabel(year: number, month: number): string {
+  const shortYear = String(year).slice(-2);
+  return `${MONTH_LABELS_ID[month - 1] || month} ${shortYear}`;
+}
+
+function getWibYearMonth(date: Date): string {
+  const isoWib = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(date);
+  return isoWib.slice(0, 7);
+}
+
+function evaluateLaborStatus(
+  revenue: number,
+  laborCost: number,
+  targetPct: number
+): {
+  laborCostPct: number | null;
+  minRevenueForTarget: number;
+  revenueGapToTarget: number;
+  revenueSurplus: number;
+  status: 'HEALTHY' | 'WARNING' | 'CRITICAL' | 'NO_DATA';
+} {
+  const laborCostPct = revenue > 0 && laborCost > 0
+    ? Number(((laborCost / revenue) * 100).toFixed(1))
+    : null;
+  const minRevenueForTarget = targetPct > 0 && laborCost > 0
+    ? Math.round(laborCost / (targetPct / 100))
+    : 0;
+  const revenueGapToTarget = Math.max(0, minRevenueForTarget - revenue);
+  const revenueSurplus = Math.max(0, revenue - minRevenueForTarget);
+
+  let status: 'HEALTHY' | 'WARNING' | 'CRITICAL' | 'NO_DATA' = 'NO_DATA';
+  if (laborCost === 0) {
+    status = 'NO_DATA';
+  } else if (revenue === 0 && laborCost > 0) {
+    status = 'CRITICAL';
+  } else if (laborCostPct !== null && laborCostPct <= targetPct) {
+    status = 'HEALTHY';
+  } else if (laborCostPct !== null && laborCostPct <= targetPct + 5) {
+    status = 'WARNING';
+  } else {
+    status = 'CRITICAL';
+  }
+
+  return { laborCostPct, minRevenueForTarget, revenueGapToTarget, revenueSurplus, status };
+}
+
+async function computeLaborProjection(
+  tenantId: number,
+  targetPctInput: number = 20,
+  monthsInput: number = 6
+): Promise<LaborProjectionSummaryPayload> {
+  const targetPct = Math.min(60, Math.max(5, Number.isFinite(targetPctInput) ? Number(targetPctInput) : 20));
+  const months = Math.min(12, Math.max(3, Math.round(Number.isFinite(monthsInput) ? Number(monthsInput) : 6)));
+
+  // Current WIB calendar date
+  const nowWibStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
+  const [curYear, curMonth, curDay] = nowWibStr.split('-').map(Number);
+  const daysInMonth = new Date(Date.UTC(curYear, curMonth, 0)).getUTCDate();
+  const elapsedDays = Math.max(1, Math.min(daysInMonth, curDay));
+  const currentKey = formatPeriodKey(curYear, curMonth);
+
+  // Build ordered historical periods ending at current month
+  const periods: { year: number; month: number; key: string; label: string }[] = [];
+  for (let i = months - 1; i >= 0; i--) {
+    const dt = new Date(Date.UTC(curYear, curMonth - 1 - i, 1));
+    const y = dt.getUTCFullYear();
+    const m = dt.getUTCMonth() + 1;
+    periods.push({ year: y, month: m, key: formatPeriodKey(y, m), label: formatPeriodLabel(y, m) });
+  }
+
+  const oldest = periods[0];
+  const windowStart = new Date(`${oldest.year}-${String(oldest.month).padStart(2, '0')}-01T00:00:00+07:00`);
+  const nextMonthDt = new Date(Date.UTC(curYear, curMonth, 1));
+  const windowEnd = new Date(`${nextMonthDt.getUTCFullYear()}-${String(nextMonthDt.getUTCMonth() + 1).padStart(2, '0')}-01T00:00:00+07:00`);
+  const currentMonthStart = new Date(`${curYear}-${String(curMonth).padStart(2, '0')}-01T00:00:00+07:00`);
+
+  const [company, sales, payrolls, expenses, activePayrollUsers, currentMonthOvertimes, currentMonthBonuses] = await Promise.all([
+    prisma.company.findUnique({
+      where: { id: tenantId },
+      select: { name: true, workDaysPerMonth: true }
+    }),
+    prisma.sale.findMany({
+      where: {
+        companyId: tenantId,
+        date: { gte: windowStart, lt: windowEnd },
+        status: { notIn: ['CANCELLED', 'PENDING', 'RETURNED', 'VOID'] }
+      },
+      select: {
+        date: true,
+        totalAmount: true,
+        SaleItem: { select: { total: true } },
+        SaleReturn: { select: { totalRefundAmount: true } }
+      }
+    }),
+    prisma.payroll.findMany({
+      where: {
+        companyId: tenantId,
+        OR: periods.map(p => ({ year: p.year, month: p.month }))
+      },
+      select: {
+        year: true,
+        month: true,
+        basicSalary: true,
+        allowance: true,
+        mealAllowance: true,
+        transportAllowance: true,
+        overtimePay: true,
+        bonusPay: true,
+        deductions: true,
+        sickLeaveDeduction: true,
+        bpjsCompanyContribution: true,
+        status: true
+      }
+    }),
+    prisma.expense.findMany({
+      where: {
+        companyId: tenantId,
+        date: { gte: windowStart, lt: windowEnd }
+      },
+      select: {
+        date: true,
+        amount: true,
+        description: true,
+        category: { select: { name: true } }
+      }
+    }),
+    prisma.user.findMany({
+      where: {
+        companyId: tenantId,
+        isActive: true,
+        includeInPayroll: true,
+        basicSalary: { gt: 0 }
+      },
+      select: {
+        id: true,
+        basicSalary: true,
+        allowance: true,
+        mealAllowance: true,
+        transportAllowance: true,
+        bpjsKesehatan: true,
+        bpjsKetenagakerjaan: true,
+        overtimeRate: true
+      }
+    }),
+    prisma.overtimeRequest.findMany({
+      where: {
+        companyId: tenantId,
+        status: 'APPROVED',
+        date: { gte: currentMonthStart, lt: windowEnd },
+        user: {
+          isActive: true,
+          includeInPayroll: true,
+          basicSalary: { gt: 0 }
+        }
+      },
+      select: {
+        durationHours: true,
+        user: { select: { overtimeRate: true } }
+      }
+    }),
+    prisma.bonus.findMany({
+      where: {
+        companyId: tenantId,
+        year: curYear,
+        month: curMonth,
+        user: {
+          isActive: true,
+          includeInPayroll: true,
+          basicSalary: { gt: 0 }
+        }
+      },
+      select: {
+        amount: true
+      }
+    })
+  ]);
+
+  // 1. Aggregate Accrual Revenue per period (matching /api/finance/reports/profit-loss)
+  const revenueByPeriod: Record<string, number> = {};
+  for (const sale of sales) {
+    const key = getWibYearMonth(new Date(sale.date));
+    const rawAmount = sale.SaleItem && sale.SaleItem.length > 0
+      ? sale.SaleItem.reduce((sum, item) => sum + (Number(item.total) || 0), 0)
+      : (Number(sale.totalAmount) || 0);
+    const refunded = sale.SaleReturn?.reduce((sum, r) => sum + (Number(r.totalRefundAmount) || 0), 0) || 0;
+    const netSale = Math.max(0, rawAmount - refunded);
+    revenueByPeriod[key] = (revenueByPeriod[key] || 0) + netSale;
+  }
+
+  // 2. Aggregate Payroll Labor Cost per period (employer gross cost + BPJS perusahaan)
+  const payrollByPeriod: Record<string, { total: number; count: number; paidCount: number; variablePay: number }> = {};
+  for (const p of payrolls) {
+    const key = formatPeriodKey(p.year, p.month);
+    const grossEarned = Math.max(
+      0,
+      (Number(p.basicSalary) || 0) +
+      (Number(p.allowance) || 0) +
+      (Number(p.mealAllowance) || 0) +
+      (Number(p.transportAllowance) || 0) +
+      (Number(p.overtimePay) || 0) +
+      (Number(p.bonusPay) || 0) -
+      (Number(p.deductions) || 0) -
+      (Number(p.sickLeaveDeduction) || 0)
+    );
+    const employerCost = grossEarned + (Number(p.bpjsCompanyContribution) || 0);
+    if (!payrollByPeriod[key]) {
+      payrollByPeriod[key] = { total: 0, count: 0, paidCount: 0, variablePay: 0 };
+    }
+    payrollByPeriod[key].total += employerCost;
+    payrollByPeriod[key].count += 1;
+    if (p.status === 'PAID') {
+      payrollByPeriod[key].paidCount += 1;
+    }
+    payrollByPeriod[key].variablePay += (Number(p.overtimePay) || 0) + (Number(p.bonusPay) || 0);
+  }
+
+  // 3. Aggregate Salary-Related Expenses (handles THR/Bonus/BPJS and prevents cross-month auto-payroll double counting)
+  const salaryExpenseRegex = /gaji|payroll|upah|salary|lembur|tunjangan|thr|bonus|insentif|bpjs|pesangon/i;
+  const autoPayrollDescRegex = /\(Periode\s+(\d{1,2})\/(\d{4})\)/i;
+  const expenseLaborByPeriod: Record<string, number> = {};
+  for (const exp of expenses) {
+    const catName = exp.category?.name || '';
+    if (!salaryExpenseRegex.test(catName)) continue;
+
+    // Jika expense ini auto-generated dari pembayaran slip Payroll (mis. gaji Nov dibayar tgl 9 Des),
+    // atribusikan ke periode payroll aslinya dan skip bila periode tsb sudah punya data Payroll agar tidak double-count / mencemari bulan berjalan.
+    const descMatch = (exp.description || '').match(autoPayrollDescRegex);
+    let targetKey = getWibYearMonth(new Date(exp.date));
+    if (descMatch) {
+      const refMonth = Number(descMatch[1]);
+      const refYear = Number(descMatch[2]);
+      if (refMonth >= 1 && refMonth <= 12 && refYear >= 2000 && refYear <= 2100) {
+        const refKey = formatPeriodKey(refYear, refMonth);
+        if (payrollByPeriod[refKey] && payrollByPeriod[refKey].count > 0) {
+          continue;
+        }
+        targetKey = refKey;
+      }
+    }
+    expenseLaborByPeriod[targetKey] = (expenseLaborByPeriod[targetKey] || 0) + (Number(exp.amount) || 0);
+  }
+
+  // 4. Compute Active Monthly Baseline Labor Cost (active payroll-included employees)
+  let monthlyBaselineLaborCost = 0;
+  for (const u of activePayrollUsers) {
+    const basic = Number(u.basicSalary) || 0;
+    const allowance = Number(u.allowance) || 0;
+    const meal = Number(u.mealAllowance) || 0;
+    const transport = Number(u.transportAllowance) || 0;
+    const bpjs = calculateBPJS(basic, allowance, {
+      kesehatan: Boolean(u.bpjsKesehatan),
+      ketenagakerjaan: Boolean(u.bpjsKetenagakerjaan)
+    });
+    monthlyBaselineLaborCost += basic + allowance + meal + transport + bpjs.companyContribution;
+  }
+  monthlyBaselineLaborCost = Math.round(monthlyBaselineLaborCost);
+
+  const currentMonthOvertimePay = Math.round(
+    currentMonthOvertimes.reduce(
+      (sum, ot) => sum + ((Number(ot.durationHours) || 0) * (Number(ot.user?.overtimeRate) || 0)),
+      0
+    )
+  );
+
+  const currentMonthBonusPay = Math.round(
+    currentMonthBonuses.reduce((sum, b) => sum + (Number(b.amount) || 0), 0)
+  );
+
+  // Average variable pay (overtime + bonus) across completed historical months with payroll
+  const completedPayrollPeriods = Object.entries(payrollByPeriod)
+    .filter(([k, v]) => k !== currentKey && v.count > 0)
+    .map(([, v]) => v);
+  const avgMonthlyVariablePay = completedPayrollPeriods.length > 0
+    ? Math.round(completedPayrollPeriods.reduce((sum, v) => sum + v.variablePay, 0) / completedPayrollPeriods.length)
+    : 0;
+
+  // 5. Build History Array (past actual months + current month MTD projected)
+  let currentMtdRevenue = 0;
+  let currentProjectedRevenue = 0;
+  let currentProjectedLaborCost = 0;
+  let currentLaborSource: 'PAYROLL' | 'PAYROLL_DRAFT' | 'EXPENSE' | 'BASELINE' | 'NONE' = 'NONE';
+
+  const history: LaborProjectionPeriodItem[] = periods.map((p) => {
+    const isCurrent = p.key === currentKey;
+    const actualRevenue = Math.round(revenueByPeriod[p.key] || 0);
+    const pr = payrollByPeriod[p.key];
+    const expLabor = Math.round(expenseLaborByPeriod[p.key] || 0);
+
+    let revenue = actualRevenue;
+    let mtdRevenue: number | undefined = undefined;
+    let laborCost = 0;
+    let laborSource: 'PAYROLL' | 'PAYROLL_DRAFT' | 'EXPENSE' | 'BASELINE' | 'NONE' = 'NONE';
+    let headcount = 0;
+
+    if (isCurrent) {
+      mtdRevenue = actualRevenue;
+      currentMtdRevenue = actualRevenue;
+      revenue = elapsedDays < daysInMonth
+        ? Math.round((actualRevenue / elapsedDays) * daysInMonth)
+        : actualRevenue;
+      currentProjectedRevenue = revenue;
+
+      const majorityPaid = Boolean(
+        pr && pr.paidCount > 0 && pr.paidCount >= Math.max(1, Math.ceil((activePayrollUsers.length || pr.count) * 0.5))
+      );
+      const isFinalizingMonthEnd = Boolean(
+        elapsedDays >= daysInMonth - 2 && pr && pr.count > 0 && pr.total >= monthlyBaselineLaborCost * 0.5
+      );
+
+      if (majorityPaid) {
+        laborCost = Math.round(pr!.total);
+        laborSource = 'PAYROLL';
+        headcount = pr!.count;
+      } else if (isFinalizingMonthEnd) {
+        laborCost = Math.round(pr!.total);
+        laborSource = pr!.paidCount > 0 ? 'PAYROLL' : 'PAYROLL_DRAFT';
+        headcount = pr!.count;
+      } else if (monthlyBaselineLaborCost > 0 || currentMonthOvertimePay > 0 || currentMonthBonusPay > 0) {
+        // Di tengah bulan, gunakan baseline penuh tim aktif + lembur approved + bonus bulan ini
+        // agar tidak terdistorsi oleh draft payroll tengah bulan (potongan mangkir hari yang belum lewat)
+        laborCost = Math.round(monthlyBaselineLaborCost + currentMonthOvertimePay + currentMonthBonusPay);
+        laborSource = 'BASELINE';
+        headcount = activePayrollUsers.length;
+      } else if (expLabor > 0) {
+        laborCost = expLabor;
+        laborSource = 'EXPENSE';
+        headcount = activePayrollUsers.length;
+      } else if (pr && pr.total > 0) {
+        laborCost = Math.round(pr.total);
+        laborSource = 'PAYROLL_DRAFT';
+        headcount = pr.count;
+      }
+      currentProjectedLaborCost = laborCost;
+      currentLaborSource = laborSource;
+    } else {
+      // Bulan selesai: Prioritas 1 = Payroll PAID, Prioritas 2 = Expense Gaji aktual, Prioritas 3 = Draft Payroll (>0)
+      if (pr && pr.paidCount > 0) {
+        laborCost = Math.round(pr.total);
+        laborSource = 'PAYROLL';
+        headcount = pr.count;
+      } else if (expLabor > 0) {
+        laborCost = expLabor;
+        laborSource = 'EXPENSE';
+        headcount = activePayrollUsers.length;
+      } else if (pr && pr.total > 0) {
+        laborCost = Math.round(pr.total);
+        laborSource = 'PAYROLL_DRAFT';
+        headcount = pr.count;
+      }
+    }
+
+    const metrics = evaluateLaborStatus(revenue, laborCost, targetPct);
+    return {
+      period: p.key,
+      label: p.label,
+      year: p.year,
+      month: p.month,
+      type: isCurrent ? 'CURRENT_MTD' : 'ACTUAL',
+      revenue,
+      ...(mtdRevenue !== undefined ? { mtdRevenue } : {}),
+      laborCost,
+      laborSource,
+      headcount,
+      laborCostPct: metrics.laborCostPct,
+      minRevenueForTarget: metrics.minRevenueForTarget,
+      revenueGapToTarget: metrics.revenueGapToTarget,
+      status: metrics.status
+    };
+  });
+
+  // 6. Compute Historical Average Ratio & Conservative MoM Revenue Growth Rate
+  const validRatioMonths = history.filter(h => h.revenue > 0 && h.laborCost > 0 && h.laborCostPct !== null);
+  const avgHistoricalLaborPct = validRatioMonths.length > 0
+    ? Number((validRatioMonths.reduce((sum, h) => sum + (h.laborCostPct || 0), 0) / validRatioMonths.length).toFixed(1))
+    : null;
+
+  // Use completed months with revenue > 0 (and current month projected only if elapsedDays >= 5 so day-1/2 noise doesn't skew trend)
+  const revenueTrendSeries = history.filter(h =>
+    h.revenue > 0 && (h.type === 'ACTUAL' || elapsedDays >= 5)
+  );
+
+  let growthRate = 0;
+  if (revenueTrendSeries.length >= 2) {
+    const momRates: number[] = [];
+    for (let i = 1; i < revenueTrendSeries.length; i++) {
+      const prev = revenueTrendSeries[i - 1].revenue;
+      const curr = revenueTrendSeries[i].revenue;
+      if (prev > 0) {
+        momRates.push((curr - prev) / prev);
+      }
+    }
+    if (momRates.length > 0) {
+      const avgMom = momRates.reduce((s, r) => s + r, 0) / momRates.length;
+      // Clamp conservatively between -15% and +15% per month to prevent outlier explosion
+      growthRate = Math.max(-0.15, Math.min(0.15, avgMom));
+    }
+  }
+
+  const baseRevenueForForecast = revenueTrendSeries.length > 0
+    ? revenueTrendSeries[revenueTrendSeries.length - 1].revenue
+    : currentProjectedRevenue;
+
+  const historicalNonZeroLabor = history.filter(h => h.laborCost > 0);
+  const avgHistoricalLaborCost = historicalNonZeroLabor.length > 0
+    ? Math.round(historicalNonZeroLabor.reduce((s, h) => s + h.laborCost, 0) / historicalNonZeroLabor.length)
+    : 0;
+
+  const futureMonthlyLaborCost = monthlyBaselineLaborCost > 0
+    ? Math.round(monthlyBaselineLaborCost + avgMonthlyVariablePay)
+    : avgHistoricalLaborCost;
+
+  // 7. Build 3-Month Forward Projections
+  const projections: LaborProjectionPeriodItem[] = [];
+  for (let step = 1; step <= 3; step++) {
+    const dt = new Date(Date.UTC(curYear, curMonth - 1 + step, 1));
+    const y = dt.getUTCFullYear();
+    const m = dt.getUTCMonth() + 1;
+    const projectedRev = baseRevenueForForecast > 0
+      ? Math.round(baseRevenueForForecast * Math.pow(1 + growthRate, step))
+      : 0;
+    const metrics = evaluateLaborStatus(projectedRev, futureMonthlyLaborCost, targetPct);
+
+    projections.push({
+      period: formatPeriodKey(y, m),
+      label: formatPeriodLabel(y, m),
+      year: y,
+      month: m,
+      type: 'PROJECTED',
+      revenue: projectedRev,
+      laborCost: futureMonthlyLaborCost,
+      laborSource: 'PROJECTED',
+      headcount: activePayrollUsers.length,
+      laborCostPct: metrics.laborCostPct,
+      minRevenueForTarget: metrics.minRevenueForTarget,
+      revenueGapToTarget: metrics.revenueGapToTarget,
+      status: metrics.status
+    });
+  }
+
+  const currentEval = evaluateLaborStatus(currentProjectedRevenue, currentProjectedLaborCost, targetPct);
+
+  return {
+    companyName: company?.name || 'Perusahaan Anda',
+    targetPct,
+    currentMonth: {
+      period: currentKey,
+      label: formatPeriodLabel(curYear, curMonth),
+      elapsedDays,
+      daysInMonth
+    },
+    summary: {
+      mtdRevenue: currentMtdRevenue,
+      projectedRevenue: currentProjectedRevenue,
+      projectedLaborCost: currentProjectedLaborCost,
+      monthlyBaselineLaborCost,
+      currentMonthOvertimePay,
+      currentMonthBonusPay,
+      avgMonthlyVariablePay,
+      activePayrollHeadcount: activePayrollUsers.length,
+      projectedLaborPct: currentEval.laborCostPct,
+      minRevenueForTarget: currentEval.minRevenueForTarget,
+      revenueGapToTarget: currentEval.revenueGapToTarget,
+      revenueSurplus: currentEval.revenueSurplus,
+      avgHistoricalLaborPct,
+      growthRatePct: Number((growthRate * 100).toFixed(1)),
+      status: currentEval.status,
+      laborSource: currentLaborSource
+    },
+    history,
+    projections
+  };
+}
+
+const LABOR_PROJECTION_ALLOWED_ROLES = ['SUPERADMIN', 'ADMIN', 'OWNER', 'FINANCE', 'MANAGER', 'HR'];
+
+app.get('/api/executive/labor-projection', tenantMiddleware, async (req: Request, res: Response) => {
+  try {
+    const tenantId = Number((req as any).tenantId);
+    const userRole = String((req as any).userRole || '').toUpperCase();
+    if (!LABOR_PROJECTION_ALLOWED_ROLES.includes(userRole)) {
+      return res.status(403).json({ error: 'Akses Ditolak: Anda tidak memiliki izin melihat proyeksi Labor Cost.' });
+    }
+
+    const targetPct = req.query.targetPct !== undefined ? Number(req.query.targetPct) : 20;
+    const months = req.query.months !== undefined ? Number(req.query.months) : 6;
+    const [data, aiQuota] = await Promise.all([
+      computeLaborProjection(tenantId, targetPct, months),
+      getDailyAIQuotaStatus(tenantId)
+    ]);
+    res.json({ ...data, aiQuota });
+  } catch (error: any) {
+    console.error('Executive Labor Projection Error:', error);
+    res.status(500).json({ error: 'Gagal menghitung proyeksi Labor Cost & Omset.' });
+  }
+});
+
+app.post('/api/executive/labor-projection/analyze', tenantMiddleware, async (req: Request, res: Response) => {
+  try {
+    const tenantId = Number((req as any).tenantId);
+    const userId = Number((req as any).userId) || null;
+    const userRole = String((req as any).userRole || '').toUpperCase();
+    if (!LABOR_PROJECTION_ALLOWED_ROLES.includes(userRole)) {
+      return res.status(403).json({ error: 'Akses Ditolak: Anda tidak memiliki izin menjalankan analisa AI Labor Cost.' });
+    }
+
+    const targetPct = req.body?.targetPct !== undefined ? Number(req.body.targetPct) : 20;
+    const months = req.body?.months !== undefined ? Number(req.body.months) : 6;
+    const [data, quota] = await Promise.all([
+      computeLaborProjection(tenantId, targetPct, months),
+      checkAndConsumeDailyAIQuota(tenantId, userId, 'LABOR_AI_ANALYZE')
+    ]);
+
+    if (!quota.allowed) {
+      return res.status(200).json({
+        analysis: AI_QUOTA_EXCEEDED_MESSAGE,
+        quotaExceeded: true,
+        quota: { used: quota.used, limit: quota.limit, remaining: 0 },
+        data: { ...data, aiQuota: { used: quota.used, limit: quota.limit, remaining: 0 } }
+      });
+    }
+
+    const analysis = await analyzeLaborProjectionWithAI(data);
+    const quotaObj = { used: quota.used, limit: quota.limit, remaining: quota.remaining };
+    res.json({ analysis, quotaExceeded: false, quota: quotaObj, data: { ...data, aiQuota: quotaObj } });
+  } catch (error: any) {
+    console.error('Executive Labor Projection AI Analyze Error:', error);
+    res.status(200).json({ analysis: AI_QUOTA_EXCEEDED_MESSAGE, quotaExceeded: true });
+  }
+});
+
+// C1.2.7 Executive Analytics Full Real Overview (Finance, HR, Stock tabs — 100% Real DB Data)
+app.get('/api/executive/analytics-overview', tenantMiddleware, async (req: Request, res: Response) => {
+  try {
+    const tenantId = Number((req as any).tenantId);
+    const userRole = String((req as any).userRole || '').toUpperCase();
+    if (!LABOR_PROJECTION_ALLOWED_ROLES.includes(userRole)) {
+      return res.status(403).json({ error: 'Akses Ditolak: Anda tidak memiliki izin melihat analitik eksekutif.' });
+    }
+
+    const nowMs = Date.now();
+    const nowDate = new Date(nowMs);
+    const wibTodayStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(nowDate);
+    const todayEndWibMs = new Date(`${wibTodayStr}T23:59:59.999+07:00`).getTime();
+    const dayMs = 24 * 60 * 60 * 1000;
+    const start28d = new Date(todayEndWibMs - 28 * dayMs + 1);
+    const start56d = new Date(todayEndWibMs - 56 * dayMs + 1);
+    const start30d = new Date(nowMs - 30 * dayMs);
+    const start14d = new Date(nowMs - 14 * dayMs);
+    const next30d = new Date(nowMs + 30 * dayMs);
+
+    const clamp = (v: number, min = 0, max = 100) => Math.max(min, Math.min(max, Math.round(v)));
+    const fmtRp = (v: number) => `Rp ${Math.round(v || 0).toLocaleString('id-ID')}`;
+    const healthLabel = (score: number) =>
+      score >= 80 ? 'Sangat Sehat' : score >= 60 ? 'Stabil & Terkendali' : score >= 40 ? 'Perlu Perhatian' : 'Perlu Tindakan Segera';
+
+    const [
+      company,
+      sales56d,
+      expenses30d,
+      accounts,
+      unpaidReceivablesCount,
+      activeUsers,
+      attendances28d,
+      overtimes30d,
+      pendingOvertimesCount,
+      pendingLeavesCount,
+      sickLeaves30d,
+      trackedProducts,
+      recentPOs
+    ] = await Promise.all([
+      prisma.company.findUnique({ where: { id: tenantId }, select: { name: true } }),
+      prisma.sale.findMany({
+        where: {
+          companyId: tenantId,
+          date: { gte: start56d, lte: nowDate },
+          status: { notIn: ['CANCELLED', 'PENDING', 'RETURNED', 'VOID'] }
+        },
+        select: {
+          date: true,
+          totalAmount: true,
+          totalCogs: true,
+          SaleItem: {
+            select: {
+              productId: true,
+              quantity: true,
+              total: true,
+              product: { select: { name: true, costPrice: true } }
+            }
+          },
+          SaleReturn: { select: { totalRefundAmount: true } }
+        }
+      }),
+      prisma.expense.findMany({
+        where: { companyId: tenantId, date: { gte: start28d, lte: nowDate } },
+        select: { amount: true, category: { select: { name: true, type: true } } }
+      }),
+      prisma.financialAccount.findMany({
+        where: { companyId: tenantId },
+        select: { balance: true }
+      }),
+      prisma.sale.count({
+        where: {
+          companyId: tenantId,
+          status: { in: ['UNPAID', 'PARTIAL'] },
+          dueDate: { lt: nowDate }
+        }
+      }),
+      prisma.user.findMany({
+        where: { companyId: tenantId, isActive: true },
+        select: { id: true, name: true, division: true, jobTitle: true, contractEndDate: true }
+      }),
+      prisma.attendance.findMany({
+        where: { companyId: tenantId, clockIn: { gte: start28d, lte: nowDate } },
+        select: { userId: true, clockIn: true, status: true }
+      }),
+      prisma.overtimeRequest.findMany({
+        where: { companyId: tenantId, status: 'APPROVED', date: { gte: start30d, lte: nowDate } },
+        select: { userId: true, durationHours: true }
+      }),
+      prisma.overtimeRequest.count({ where: { companyId: tenantId, status: 'PENDING' } }),
+      prisma.leaveRequest.count({ where: { companyId: tenantId, status: 'PENDING' } }),
+      prisma.leaveRequest.findMany({
+        where: { companyId: tenantId, status: 'APPROVED', type: 'SICK', startDate: { gte: start30d, lte: nowDate } },
+        select: { userId: true }
+      }),
+      prisma.product.findMany({
+        where: {
+          companyId: tenantId,
+          isAutoDeduct: false,
+          OR: [{ trackStock: true }, { type: 'RAW_MATERIAL' }]
+        },
+        select: { id: true, name: true, stock: true, minStock: true, unit: true, purchaseUnit: true, purchaseFactor: true }
+      }),
+      prisma.purchaseOrder.findMany({
+        where: { companyId: tenantId, date: { gte: start30d } },
+        select: { status: true }
+      })
+    ]);
+
+    // ==================== 1. FINANCE REAL ANALYTICS ====================
+    const weeklyRev = [0, 0, 0, 0]; // W-4 (oldest) .. W-1 (latest 7 days)
+    let revLast28 = 0;
+    let revPrev28 = 0;
+    let cogsLast28 = 0;
+    const prodPerf = new Map<number, { name: string; rev: number; cogs: number }>();
+
+    for (const s of sales56d) {
+      const raw = s.SaleItem.length > 0
+        ? s.SaleItem.reduce((acc, it) => acc + (Number(it.total) || 0), 0)
+        : (Number(s.totalAmount) || 0);
+      const ret = s.SaleReturn.reduce((acc, r) => acc + (Number(r.totalRefundAmount) || 0), 0);
+      const net = Math.max(0, raw - ret);
+      const ts = new Date(s.date).getTime();
+
+      if (ts >= start28d.getTime()) {
+        revLast28 += net;
+        const daysAgo = Math.max(0, Math.floor((todayEndWibMs - ts) / dayMs));
+        const weekIdx = Math.max(0, Math.min(3, 3 - Math.floor(daysAgo / 7)));
+        weeklyRev[weekIdx] += net;
+
+        let itemCogs = 0;
+        for (const it of s.SaleItem) {
+          const ic = (Number(it.quantity) || 0) * (Number(it.product?.costPrice) || 0);
+          itemCogs += ic;
+          if (it.productId && it.product && ic > 0) {
+            const cur = prodPerf.get(it.productId) || { name: it.product.name, rev: 0, cogs: 0 };
+            cur.rev += Number(it.total) || 0;
+            cur.cogs += ic;
+            prodPerf.set(it.productId, cur);
+          }
+        }
+        cogsLast28 += Number(s.totalCogs) > 0 ? Number(s.totalCogs) : itemCogs;
+      } else {
+        revPrev28 += net;
+      }
+    }
+
+    // Weekly revenue forecast (in Rp Juta with 1 decimal)
+    const nonZeroWeeks = weeklyRev.filter(v => v > 0);
+    const avgWeeklyRev = nonZeroWeeks.length > 0 ? nonZeroWeeks.reduce((a, b) => a + b, 0) / nonZeroWeeks.length : 0;
+    let weeklyGrowth = 0;
+    if (weeklyRev[0] > 0 && weeklyRev[3] > 0) {
+      weeklyGrowth = Math.max(-0.1, Math.min(0.1, (weeklyRev[3] - weeklyRev[0]) / (weeklyRev[0] * 3)));
+    }
+    const baseWeekRev = weeklyRev[3] > 0 ? weeklyRev[3] : avgWeeklyRev;
+    const toJuta = (v: number) => Number((v / 1_000_000).toFixed(1));
+
+    const financeForecast = [
+      { name: 'M-4', value: toJuta(weeklyRev[0]), projected: toJuta(weeklyRev[0]) },
+      { name: 'M-3', value: toJuta(weeklyRev[1]), projected: toJuta(weeklyRev[1]) },
+      { name: 'M-2', value: toJuta(weeklyRev[2]), projected: toJuta(weeklyRev[2]) },
+      { name: 'M-1', value: toJuta(weeklyRev[3]), projected: toJuta(weeklyRev[3]) },
+      { name: 'P+1', projected: toJuta(baseWeekRev * (1 + weeklyGrowth)) },
+      { name: 'P+2', projected: toJuta(baseWeekRev * Math.pow(1 + weeklyGrowth, 2)) },
+      { name: 'P+3', projected: toJuta(baseWeekRev * Math.pow(1 + weeklyGrowth, 3)) },
+      { name: 'P+4', projected: toJuta(baseWeekRev * Math.pow(1 + weeklyGrowth, 4)) }
+    ];
+
+    let opex28d = 0;
+    const expByCat = new Map<string, number>();
+    for (const e of expenses30d) {
+      const catType = String(e.category?.type || 'OPERATIONAL').toUpperCase();
+      const catName = e.category?.name || 'Operasional Lainnya';
+      if (catType === 'COGS' || catType === 'ASSET' || catType === 'EQUITY' || catName.startsWith('[SYSTEM]')) continue;
+      const amt = Number(e.amount) || 0;
+      opex28d += amt;
+      expByCat.set(catName, (expByCat.get(catName) || 0) + amt);
+    }
+
+    const totalCashBalance = accounts.reduce((s, a) => s + (Number(a.balance) || 0), 0);
+    const hasCogsData = revLast28 > 0 && cogsLast28 > 0;
+    const grossMarginPct = hasCogsData ? ((revLast28 - cogsLast28) / revLast28) * 100 : null;
+    const estNetProfit = revLast28 - cogsLast28 - opex28d;
+    const netMarginPct = revLast28 > 0 ? (estNetProfit / revLast28) * 100 : 0;
+    const revGrowth28Pct = revPrev28 > 0 ? ((revLast28 - revPrev28) / revPrev28) * 100 : (revLast28 > 0 ? 10 : 0);
+    const opexRatioPct = revLast28 > 0 ? (opex28d / revLast28) * 100 : 100;
+
+    const finRadar = [
+      { subject: 'Gross Margin', A: grossMarginPct !== null ? clamp(grossMarginPct * 1.6) : 0, B: 80 },
+      { subject: 'Net Profit', A: revLast28 > 0 ? clamp(50 + netMarginPct * 1.5) : 0, B: 75 },
+      { subject: 'Efisiensi Opex', A: revLast28 > 0 ? clamp(100 - opexRatioPct) : 0, B: 75 },
+      { subject: 'Likuiditas Kas', A: clamp(opex28d > 0 ? (totalCashBalance / opex28d) * 50 : (totalCashBalance > 0 ? 85 : 0)), B: 80 },
+      { subject: 'Tren Omset', A: revLast28 > 0 ? clamp(65 + revGrowth28Pct * 1.5) : 0, B: 75 }
+    ];
+    const financeHealth = revLast28 === 0 && opex28d === 0
+      ? 0
+      : clamp(finRadar.reduce((s, r) => s + r.A, 0) / finRadar.length);
+
+    const lowestMarginProd = Array.from(prodPerf.values())
+      .filter(p => p.rev > 0 && p.cogs > 0)
+      .sort((a, b) => b.rev - a.rev)
+      .slice(0, 15)
+      .map(p => ({ ...p, mPct: ((p.rev - p.cogs) / p.rev) * 100 }))
+      .sort((a, b) => a.mPct - b.mPct)[0];
+
+    const topExpenseCat = Array.from(expByCat.entries()).sort((a, b) => b[1] - a[1])[0];
+
+    const financeChecklist: { text: string; status: string }[] = [];
+    if (lowestMarginProd) {
+      financeChecklist.push({
+        text: `Optimasi HPP '${lowestMarginProd.name}' (Margin ${lowestMarginProd.mPct.toFixed(1)}%)`,
+        status: lowestMarginProd.mPct < 30 ? 'URGENT' : 'HIGH PRIO'
+      });
+    }
+    if (topExpenseCat) {
+      financeChecklist.push({
+        text: `Audit Pengeluaran Terbesar: ${topExpenseCat[0]} (${fmtRp(topExpenseCat[1])})`,
+        status: 'HIGH PRIO'
+      });
+    }
+    if (unpaidReceivablesCount > 0) {
+      financeChecklist.push({
+        text: `Tagih ${unpaidReceivablesCount} Invoice Jatuh Tempo (Piutang)`,
+        status: 'URGENT'
+      });
+    }
+    if (financeChecklist.length < 3) {
+      financeChecklist.push({
+        text: 'Evaluasi Rasio Labor Cost & Target Omset Bulanan',
+        status: 'SUGGESTED'
+      });
+    }
+
+    const financeAiSug = revLast28 === 0
+      ? 'Belum ada data transaksi penjualan dalam 28 hari terakhir.'
+      : revGrowth28Pct >= 0
+        ? `Omset 28 hari mencapai ${fmtRp(revLast28)} (${revPrev28 > 0 ? `+${revGrowth28Pct.toFixed(1)}%` : 'aktif'} vs periode lalu).`
+        : `Omset 28 hari ${fmtRp(revLast28)} (turun ${Math.abs(revGrowth28Pct).toFixed(1)}% vs periode lalu).`;
+
+    const financeAiSugDesc = revLast28 === 0
+      ? 'Catat transaksi POS atau Invoice B2B agar grafik proyeksi dan skor kesehatan finansial terhitung otomatis.'
+      : `${grossMarginPct !== null ? `Margin kotor ${grossMarginPct.toFixed(1)}%` : 'HPP produk belum terisi'}, pengeluaran operasional 28 hari ${fmtRp(opex28d)}, dan total saldo kas/bank ${fmtRp(totalCashBalance)}.`;
+
+    // ==================== 2. HR REAL ANALYTICS ====================
+    const weeklyAttTotal = [0, 0, 0, 0];
+    const weeklyAttOnTime = [0, 0, 0, 0];
+    const lateByUser = new Map<number, number>();
+    const activeAttendees = new Set<number>();
+
+    for (const a of attendances28d) {
+      const ts = new Date(a.clockIn).getTime();
+      const daysAgo = Math.max(0, Math.floor((todayEndWibMs - ts) / dayMs));
+      const weekIdx = Math.max(0, Math.min(3, 3 - Math.floor(daysAgo / 7)));
+      weeklyAttTotal[weekIdx] += 1;
+      if (a.status !== 'LATE') {
+        weeklyAttOnTime[weekIdx] += 1;
+      } else {
+        lateByUser.set(a.userId, (lateByUser.get(a.userId) || 0) + 1);
+      }
+      activeAttendees.add(a.userId);
+    }
+
+    const weeklyOnTimeRate = weeklyAttTotal.map((tot, i) =>
+      tot > 0 ? Number(((weeklyAttOnTime[i] / tot) * 100).toFixed(1)) : 0
+    );
+    const validHrWeeks = weeklyOnTimeRate.filter((v, i) => weeklyAttTotal[i] > 0);
+    const avgOnTimeRate = validHrWeeks.length > 0 ? validHrWeeks.reduce((a, b) => a + b, 0) / validHrWeeks.length : 0;
+    const lastOnTime = weeklyAttTotal[3] > 0 ? weeklyOnTimeRate[3] : avgOnTimeRate;
+
+    const hrForecast = [
+      { name: 'M-4', value: weeklyOnTimeRate[0], projected: weeklyOnTimeRate[0] },
+      { name: 'M-3', value: weeklyOnTimeRate[1], projected: weeklyOnTimeRate[1] },
+      { name: 'M-2', value: weeklyOnTimeRate[2], projected: weeklyOnTimeRate[2] },
+      { name: 'M-1', value: weeklyOnTimeRate[3], projected: weeklyOnTimeRate[3] },
+      { name: 'P+1', projected: Number(Math.min(100, lastOnTime).toFixed(1)) },
+      { name: 'P+2', projected: Number(Math.min(100, lastOnTime).toFixed(1)) },
+      { name: 'P+3', projected: Number(Math.min(100, lastOnTime).toFixed(1)) },
+      { name: 'P+4', projected: Number(Math.min(100, lastOnTime).toFixed(1)) }
+    ];
+
+    const otByUser = new Map<number, number>();
+    for (const o of overtimes30d) {
+      otByUser.set(o.userId, (otByUser.get(o.userId) || 0) + (Number(o.durationHours) || 0));
+    }
+    const sickByUser = new Map<number, number>();
+    for (const l of sickLeaves30d) {
+      sickByUser.set(l.userId, (sickByUser.get(l.userId) || 0) + 1);
+    }
+
+    const activeEmpCount = activeUsers.length;
+    const expiringContractsCount = activeUsers.filter(
+      u => u.contractEndDate && new Date(u.contractEndDate) >= nowDate && new Date(u.contractEndDate) <= next30d
+    ).length;
+
+    const fatiguedStaff = activeUsers
+      .map(u => {
+        const lates = lateByUser.get(u.id) || 0;
+        const ot = Number((otByUser.get(u.id) || 0).toFixed(1));
+        const sick = sickByUser.get(u.id) || 0;
+        const flagged = lates >= 3 || ot >= 15 || sick >= 2 || (lates >= 2 && ot >= 8);
+        return {
+          name: u.name,
+          division: (u.division || u.jobTitle || 'OPERASIONAL').trim().toUpperCase(),
+          lates,
+          ot,
+          sick,
+          flagged,
+          score: lates * 2 + ot / 4 + sick * 3
+        };
+      })
+      .filter(u => u.flagged)
+      .sort((a, b) => b.score - a.score);
+
+    const totalAtt28 = attendances28d.length;
+    const totalOnTime28 = attendances28d.filter(a => a.status !== 'LATE').length;
+    const overallOnTimePct = totalAtt28 > 0 ? (totalOnTime28 / totalAtt28) * 100 : 0;
+    const participationPct = activeEmpCount > 0 ? (activeAttendees.size / activeEmpCount) * 100 : 0;
+    const burnoutPct = activeEmpCount > 0 ? (fatiguedStaff.length / activeEmpCount) * 100 : 0;
+    const highOtPct = activeEmpCount > 0 ? (fatiguedStaff.filter(f => f.ot >= 15).length / activeEmpCount) * 100 : 0;
+    const contractSafetyPct = activeEmpCount > 0 ? 100 - (expiringContractsCount / activeEmpCount) * 100 : 100;
+
+    const hrRadar = [
+      { subject: 'Ketepatan Waktu', A: clamp(overallOnTimePct), B: 90 },
+      { subject: 'Partisipasi Absen', A: clamp(participationPct), B: 85 },
+      { subject: 'Beban Lembur', A: clamp(100 - highOtPct * 2), B: 85 },
+      { subject: 'Retensi Tim', A: clamp(100 - burnoutPct * 2), B: 85 },
+      { subject: 'Status Kontrak', A: clamp(contractSafetyPct), B: 90 }
+    ];
+    const hrHealth = activeEmpCount === 0
+      ? 0
+      : clamp(hrRadar.reduce((s, r) => s + r.A, 0) / hrRadar.length);
+
+    const hrChecklist: { text: string; status: string }[] = [];
+    if (fatiguedStaff.length > 0) {
+      hrChecklist.push({
+        text: `Review Beban Shift ${fatiguedStaff.length} Staf Berisiko Burnout (${fatiguedStaff[0].name})`,
+        status: 'URGENT'
+      });
+    }
+    if (expiringContractsCount > 0) {
+      hrChecklist.push({
+        text: `Review ${expiringContractsCount} Kontrak Karyawan Berakhir < 30 Hari`,
+        status: 'DUE SOON'
+      });
+    }
+    if (pendingOvertimesCount > 0 || pendingLeavesCount > 0) {
+      hrChecklist.push({
+        text: `Proses Persetujuan Tertunda (${pendingOvertimesCount} Lembur, ${pendingLeavesCount} Cuti)`,
+        status: 'HIGH PRIO'
+      });
+    }
+    if (hrChecklist.length < 3) {
+      hrChecklist.push({
+        text: `Evaluasi Kehadiran & Jadwal Shift (${activeEmpCount} Karyawan Aktif)`,
+        status: 'SUGGESTED'
+      });
+    }
+
+    const hrAiSug = totalAtt28 === 0
+      ? `${activeEmpCount} karyawan aktif tercatat, belum ada data absensi 28 hari terakhir.`
+      : `Ketepatan waktu tim 28 hari terakhir berada di ${overallOnTimePct.toFixed(1)}% (${totalAtt28} absensi).`;
+
+    const hrAiSugDesc = fatiguedStaff.length > 0
+      ? `Terdeteksi ${fatiguedStaff.length} karyawan berisiko kelelahan (mis. ${fatiguedStaff.slice(0, 2).map(s => `${s.name} — ${s.ot > 0 ? `${s.ot} jam lembur` : `${s.lates}x telat`}`).join(', ')}). Disarankan pemerataan jadwal shift.`
+      : `Tidak ada lonjakan keterlambatan berulang atau lembur ekstrem pada ${activeEmpCount} karyawan aktif dalam 30 hari terakhir.`;
+
+    // ==================== 3. INVENTORY / STOCK REAL ANALYTICS ====================
+    const trackedIds = trackedProducts.map(p => p.id);
+    const [weeklyStockMoves, stockOut14dGroups] = await Promise.all([
+      trackedIds.length > 0
+        ? Promise.all([0, 1, 2, 3].map(w => {
+          const wStart = new Date(todayEndWibMs - (4 - w) * 7 * dayMs + 1);
+          const wEnd = new Date(todayEndWibMs - (3 - w) * 7 * dayMs);
+          return prisma.stockTransaction.count({
+            where: {
+              productId: { in: trackedIds },
+              type: 'OUT',
+              date: { gte: wStart, lte: wEnd }
+            }
+          });
+        }))
+        : Promise.resolve([0, 0, 0, 0]),
+      trackedIds.length > 0
+        ? prisma.stockTransaction.groupBy({
+          by: ['productId'],
+          where: {
+            productId: { in: trackedIds },
+            type: 'OUT',
+            date: { gte: start14d, lte: nowDate }
+          },
+          _sum: { quantity: true }
+        })
+        : Promise.resolve([])
+    ]);
+
+    // Count weekly stock-out movement frequency via SQL COUNT (zero rows loaded into Node RAM)
+    const totalStockMoves28d = weeklyStockMoves.reduce((a, b) => a + b, 0);
+    const validStockWeeks = weeklyStockMoves.filter(v => v > 0);
+    const avgMoves = validStockWeeks.length > 0 ? validStockWeeks.reduce((a, b) => a + b, 0) / validStockWeeks.length : 0;
+    const baseMoves = weeklyStockMoves[3] > 0 ? weeklyStockMoves[3] : avgMoves;
+
+    const stockForecast = [
+      { name: 'M-4', value: weeklyStockMoves[0], projected: weeklyStockMoves[0] },
+      { name: 'M-3', value: weeklyStockMoves[1], projected: weeklyStockMoves[1] },
+      { name: 'M-2', value: weeklyStockMoves[2], projected: weeklyStockMoves[2] },
+      { name: 'M-1', value: weeklyStockMoves[3], projected: weeklyStockMoves[3] },
+      { name: 'P+1', projected: Math.round(baseMoves) },
+      { name: 'P+2', projected: Math.round(baseMoves) },
+      { name: 'P+3', projected: Math.round(baseMoves) },
+      { name: 'P+4', projected: Math.round(baseMoves) }
+    ];
+
+    const out14Map = new Map<number, number>();
+    for (const g of stockOut14dGroups) {
+      out14Map.set(g.productId, Math.abs(Number(g._sum.quantity || 0)));
+    }
+
+    const totalTracked = trackedProducts.length;
+    const positiveStockCount = trackedProducts.filter(p => Number(p.stock) > 0).length;
+    const nonNegativeStockCount = trackedProducts.filter(p => Number(p.stock) >= 0).length;
+    const activeMovingCount = trackedProducts.filter(p => (out14Map.get(p.id) || 0) > 0).length;
+
+    const evaluatedStock = trackedProducts.map(p => {
+      const stock = Number(p.stock) || 0;
+      const minStock = Number(p.minStock) || 0;
+      const dailyBurn = (out14Map.get(p.id) || 0) / 14;
+      const daysLeft = dailyBurn > 0
+        ? (stock <= 0 ? 0 : stock / dailyBurn)
+        : (stock <= 0 ? 0 : (minStock > 0 && stock <= minStock ? 3 : 999));
+      const isUrgent = (dailyBurn > 0 && daysLeft <= 5) || (minStock > 0 && stock <= minStock);
+      return { ...p, stock, minStock, dailyBurn, daysLeft, isUrgent };
+    });
+
+    const urgentStock = evaluatedStock
+      .filter(p => p.isUrgent)
+      .sort((a, b) => a.daysLeft - b.daysLeft || b.dailyBurn - a.dailyBurn);
+
+    const safeStockCount = totalTracked - urgentStock.length;
+    const completedPOs = recentPOs.filter(p => p.status === 'COMPLETED' || p.status === 'APPROVED').length;
+    const poHealthPct = recentPOs.length > 0 ? (completedPOs / recentPOs.length) * 100 : 80;
+
+    const stockRadar = [
+      { subject: 'Stok Tersedia', A: totalTracked > 0 ? clamp((positiveStockCount / totalTracked) * 100) : 0, B: 85 },
+      { subject: 'Batas Aman', A: totalTracked > 0 ? clamp((safeStockCount / totalTracked) * 100) : 0, B: 85 },
+      { subject: 'Akurasi Positif', A: totalTracked > 0 ? clamp((nonNegativeStockCount / totalTracked) * 100) : 0, B: 95 },
+      { subject: 'Perputaran Item', A: totalTracked > 0 ? clamp((activeMovingCount / totalTracked) * 100) : 0, B: 70 },
+      { subject: 'Realisasi PO', A: clamp(poHealthPct), B: 85 }
+    ];
+    const stockHealth = totalTracked === 0
+      ? 0
+      : clamp(stockRadar.reduce((s, r) => s + r.A, 0) / stockRadar.length);
+
+    const stockChecklist: { text: string; status: string }[] = urgentStock.slice(0, 3).map(item => ({
+      text: item.stock < 0
+        ? `Stock Opname / PO '${item.name}' (Stok ${Math.round(item.stock).toLocaleString('id-ID')} ${item.unit})`
+        : `Restok '${item.name}' (Sisa ${Math.round(item.stock).toLocaleString('id-ID')} ${item.unit})`,
+      status: item.daysLeft <= 2 ? 'URGENT' : 'HIGH PRIO'
+    }));
+    if (stockChecklist.length === 0) {
+      stockChecklist.push({
+        text: totalTracked > 0 ? `Audit Berkala ${totalTracked} Item Inventaris Aktif` : 'Aktifkan Track Stock / Bahan Baku di Inventaris',
+        status: 'SUGGESTED'
+      });
+    }
+
+    const negativeCount = totalTracked - nonNegativeStockCount;
+    const stockAiSug = totalTracked === 0
+      ? 'Belum ada item inventaris / bahan baku yang dilacak.'
+      : urgentStock.length > 0
+        ? `Waspada: ${urgentStock.length} dari ${totalTracked} item stok kritis / perlu restok.`
+        : `Seluruh ${totalTracked} item stok & bahan baku terpantau aman (> 5 hari).`;
+
+    const stockAiSugDesc = urgentStock.length > 0
+      ? `Item paling mendesak: '${urgentStock[0].name}' (sisa ${Math.round(urgentStock[0].stock).toLocaleString('id-ID')} ${urgentStock[0].unit}).${negativeCount > 0 ? ` Terdapat ${negativeCount} item bersaldo minus yang disarankan segera dilakukan Stock Opname / input PO.` : ' Disarankan segera buat Purchase Order.'}`
+      : `Pemakaian 28 hari terakhir mencatat ${totalStockMoves28d.toLocaleString('id-ID')} mutasi keluar dengan cadangan stok dalam batas aman.`;
+
+    res.json({
+      companyName: company?.name || 'Perusahaan Anda',
+      tabs: {
+        finance: {
+          title: 'Tren & Proyeksi Omset Mingguan',
+          desc: 'Data aktual penjualan 4 minggu terakhir (M-4 s/d M-1) dan proyeksi 4 minggu ke depan (P+1 s/d P+4).',
+          unit: ' jt',
+          chartColor: '#3b82f6',
+          healthScore: financeHealth,
+          healthStatus: healthLabel(financeHealth),
+          forecastData: financeForecast,
+          radar: finRadar,
+          aiSug: financeAiSug,
+          aiSugDesc: financeAiSugDesc,
+          checklist: financeChecklist
+        },
+        hr: {
+          title: 'Skor Ketepatan Waktu Mingguan',
+          desc: 'Persentase kehadiran tepat waktu 4 minggu terakhir berdasarkan log absensi aktual tim.',
+          unit: '%',
+          chartColor: '#ec4899',
+          healthScore: hrHealth,
+          healthStatus: healthLabel(hrHealth),
+          forecastData: hrForecast,
+          radar: hrRadar,
+          aiSug: hrAiSug,
+          aiSugDesc: hrAiSugDesc,
+          checklist: hrChecklist
+        },
+        stock: {
+          title: 'Aktivitas Mutasi Keluar Stok Mingguan',
+          desc: 'Frekuensi mutasi keluar stok & potongan BOM 4 minggu terakhir beserta proyeksi beban inventaris.',
+          unit: ' tx',
+          chartColor: '#10b981',
+          healthScore: stockHealth,
+          healthStatus: healthLabel(stockHealth),
+          forecastData: stockForecast,
+          radar: stockRadar,
+          aiSug: stockAiSug,
+          aiSugDesc: stockAiSugDesc,
+          checklist: stockChecklist
+        }
+      }
+    });
+  } catch (error: any) {
+    console.error('Executive Analytics Overview Error:', error);
+    res.status(500).json({ error: 'Gagal memuat data analitik eksekutif real.' });
   }
 });
 
@@ -20316,15 +22071,15 @@ app.delete('/api/sales/:id', tenantMiddleware, async (req: Request, res: Respons
       // 3.5. Kembalikan Stok Barang & Bahan Baku (BOM) hanya untuk porsi yang belum diretur
       const targetWarehouse = (sale.branchId
         ? (await tx.warehouse.findFirst({
-            where: { companyId: tenantId, branchId: sale.branchId, type: 'STORE' }
-          }) || await tx.warehouse.findFirst({
-            where: { companyId: tenantId, branchId: sale.branchId }
-          }))
+          where: { companyId: tenantId, branchId: sale.branchId, type: 'STORE' }
+        }) || await tx.warehouse.findFirst({
+          where: { companyId: tenantId, branchId: sale.branchId }
+        }))
         : null) || await tx.warehouse.findFirst({
-        where: { companyId: tenantId, isMain: true }
-      }) || await tx.warehouse.findFirst({
-        where: { companyId: tenantId }
-      });
+          where: { companyId: tenantId, isMain: true }
+        }) || await tx.warehouse.findFirst({
+          where: { companyId: tenantId }
+        });
 
       const saleItems = await tx.saleItem.findMany({
         where: { saleId },
@@ -22304,15 +24059,15 @@ app.post('/api/sales/:id/return', tenantMiddleware, async (req: Request, res: Re
         // Find target warehouse for stock restoration
         const targetWarehouse = (originalSale.branchId
           ? (await tx.warehouse.findFirst({
-              where: { companyId: tenantId, branchId: originalSale.branchId, type: 'STORE' }
-            }) || await tx.warehouse.findFirst({
-              where: { companyId: tenantId, branchId: originalSale.branchId }
-            }))
+            where: { companyId: tenantId, branchId: originalSale.branchId, type: 'STORE' }
+          }) || await tx.warehouse.findFirst({
+            where: { companyId: tenantId, branchId: originalSale.branchId }
+          }))
           : null) || await tx.warehouse.findFirst({
-          where: { companyId: tenantId, isMain: true }
-        }) || await tx.warehouse.findFirst({
-          where: { companyId: tenantId }
-        });
+            where: { companyId: tenantId, isMain: true }
+          }) || await tx.warehouse.findFirst({
+            where: { companyId: tenantId }
+          });
 
         // Check BOM
         const recipes: any[] = await tx.$queryRawUnsafe(`
@@ -23320,666 +25075,767 @@ app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Respon
 
       let wasDeduplicated = false;
       const saleTxResult = await prisma.$transaction(async (tx) => {
-      // 0. Calculate Queue Number & Handle Pending Bill
-      let existingQueueNumber = null;
-      if (pendingBillId) {
-        const pb = await tx.pendingBill.findUnique({ where: { id: Number(pendingBillId) } });
-        if (pb && pb.queueNumber) existingQueueNumber = pb.queueNumber;
+        // 0. Calculate Queue Number & Handle Pending Bill
+        let existingQueueNumber = null;
+        if (pendingBillId) {
+          const pb = await tx.pendingBill.findUnique({ where: { id: Number(pendingBillId) } });
+          if (pb && pb.queueNumber) existingQueueNumber = pb.queueNumber;
 
-        await tx.pendingBill.deleteMany({
-          where: { id: Number(pendingBillId), companyId: tenantId }
-        });
-      }
+          await tx.pendingBill.deleteMany({
+            where: { id: Number(pendingBillId), companyId: tenantId }
+          });
+        }
 
-      if (!existingQueueNumber) {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+        if (!existingQueueNumber) {
+          const today = new Date();
+          today.setHours(0, 0, 0, 0);
 
-        const maxSaleQueue = await tx.sale.aggregate({
-          _max: { queueNumber: true },
-          where: { companyId: tenantId, createdAt: { gte: today } }
-        });
-        const maxPendingQueue = await tx.pendingBill.aggregate({
-          _max: { queueNumber: true },
-          where: { companyId: tenantId, createdAt: { gte: today } }
-        });
+          const maxSaleQueue = await tx.sale.aggregate({
+            _max: { queueNumber: true },
+            where: { companyId: tenantId, createdAt: { gte: today } }
+          });
+          const maxPendingQueue = await tx.pendingBill.aggregate({
+            _max: { queueNumber: true },
+            where: { companyId: tenantId, createdAt: { gte: today } }
+          });
 
-        existingQueueNumber = Math.max(maxSaleQueue._max.queueNumber || 0, maxPendingQueue._max.queueNumber || 0) + 1;
-      }
-      // 0. Find correct warehouse for the cashier's branch
-      const user = await tx.user.findUnique({ where: { id: userId }, select: { branchId: true } });
-      const warehouse = (user?.branchId
-        ? (await tx.warehouse.findFirst({
+          existingQueueNumber = Math.max(maxSaleQueue._max.queueNumber || 0, maxPendingQueue._max.queueNumber || 0) + 1;
+        }
+        // 0. Find correct warehouse for the cashier's branch
+        const user = await tx.user.findUnique({ where: { id: userId }, select: { branchId: true } });
+        const warehouse = (user?.branchId
+          ? (await tx.warehouse.findFirst({
             where: { companyId: tenantId, branchId: user.branchId, type: 'STORE' }
           }) || await tx.warehouse.findFirst({
             where: { companyId: tenantId, branchId: user.branchId }
           }))
-        : null) || await tx.warehouse.findFirst({
-        where: { companyId: tenantId, isMain: true }
-      }) || await tx.warehouse.findFirst({
-        where: { companyId: tenantId }
-      });
-
-      if (!warehouse) throw new Error("Gudang penjualan tidak ditemukan. Hubungin admin.");
-
-      // 0. Get Account Name for notes
-      let finalAccountId = accountId ? Number(accountId) : null;
-      if (!finalAccountId) {
-        const defaultCashAcc = await tx.financialAccount.findFirst({
-          where: {
-            companyId: tenantId,
-            OR: [
-              { type: 'CASH' },
-              { name: { contains: 'Tunai', mode: 'insensitive' } },
-              { name: { contains: 'Cash', mode: 'insensitive' } }
-            ]
-          }
-        }) || await tx.financialAccount.findFirst({ where: { companyId: tenantId } });
-        if (defaultCashAcc) {
-          finalAccountId = defaultCashAcc.id;
-        }
-      }
-
-      let account = finalAccountId ? await tx.financialAccount.findUnique({ where: { id: finalAccountId } }) : null;
-      let detectedNormalizedMethod = 'TUNAI';
-      const rawPm = (paymentMethod || '').toString().trim().toUpperCase();
-      const rawNotes = (notes || '').toString().toUpperCase();
-      const rawAcc = (account?.name || '').toString().toUpperCase();
-      const rawAccType = (account?.type || '').toString().toUpperCase();
-
-      if (rawPm.includes('QRIS') || rawNotes.includes('QRIS') || rawAcc.includes('QRIS')) {
-        detectedNormalizedMethod = 'QRIS';
-      } else if (paymentReference || rawPm.includes('EDC') || rawPm.includes('DEBIT') || rawPm.includes('KREDIT') || rawPm.includes('CREDIT') || rawNotes.includes('EDC') || rawNotes.includes('DEBIT') || rawNotes.includes('KREDIT') || rawNotes.includes('CREDIT') || rawAcc.includes('EDC') || rawAcc.includes('DEBIT')) {
-        detectedNormalizedMethod = 'EDC';
-      } else if (rawPm.includes('TRANSFER') || rawNotes.includes('TRANSFER') || rawAcc.includes('TRANSFER') || rawAccType === 'BANK') {
-        detectedNormalizedMethod = 'TRANSFER';
-      } else {
-        detectedNormalizedMethod = 'TUNAI';
-      }
-
-      // Safeguard & Auto-Routing: Ensure non-cash methods (QRIS, EDC, TRANSFER) are routed to configured/BANK/QRIS accounts, and cash to CASH accounts
-      const companyConfig = await tx.company.findUnique({
-        where: { id: tenantId },
-        select: {
-          defaultCashAccountId: true, defaultQrisAccountId: true, defaultTransferAccountId: true,
-          posCashAccountId: true, posQrisAccountId: true, posTransferAccountId: true, posEdcAccountId: true
-        }
-      });
-
-      const targetQrisId = companyConfig?.posQrisAccountId || companyConfig?.defaultQrisAccountId;
-      const targetCashId = companyConfig?.posCashAccountId || companyConfig?.defaultCashAccountId;
-      const targetTransferId = companyConfig?.posTransferAccountId || companyConfig?.defaultTransferAccountId;
-      const targetEdcId = companyConfig?.posEdcAccountId || companyConfig?.posTransferAccountId || companyConfig?.defaultTransferAccountId;
-
-      if (detectedNormalizedMethod === 'QRIS') {
-        const isCash = !account || account.type === 'CASH' || account.name.toLowerCase().includes('tunai') || account.name.toLowerCase().includes('cash') || account.name.toLowerCase().includes('petty');
-        if (isCash) {
-          let routed = false;
-          if (targetQrisId) {
-            const cfgAcc = await tx.financialAccount.findFirst({
-              where: { id: targetQrisId, companyId: tenantId }
-            });
-            if (cfgAcc) {
-              finalAccountId = cfgAcc.id;
-              account = cfgAcc;
-              routed = true;
-            }
-          }
-          if (!routed) {
-            const targetBankAcc = await tx.financialAccount.findFirst({
-              where: {
-                companyId: tenantId,
-                name: { contains: 'QRIS', mode: 'insensitive' }
-              }
-            }) || await tx.financialAccount.findFirst({
-              where: {
-                companyId: tenantId,
-                type: 'BANK'
-              }
-            }) || await tx.financialAccount.findFirst({
-              where: {
-                companyId: tenantId,
-                NOT: [
-                  { type: 'CASH' },
-                  { name: { contains: 'Tunai', mode: 'insensitive' } },
-                  { name: { contains: 'Petty', mode: 'insensitive' } }
-                ]
-              }
-            });
-            if (targetBankAcc) {
-              console.log(`[POS CHECKOUT ROUTING] Re-routed QRIS sale from cash account #${finalAccountId} (${account?.name}) to bank/QRIS account #${targetBankAcc.id} (${targetBankAcc.name}) for tenant ${tenantId}`);
-              finalAccountId = targetBankAcc.id;
-              account = targetBankAcc;
-            }
-          }
-        }
-      } else if (detectedNormalizedMethod === 'EDC') {
-        const isCash = !account || account.type === 'CASH' || account.name.toLowerCase().includes('tunai') || account.name.toLowerCase().includes('cash') || account.name.toLowerCase().includes('petty');
-        if (isCash) {
-          let routed = false;
-          if (targetEdcId) {
-            const cfgAcc = await tx.financialAccount.findFirst({
-              where: { id: targetEdcId, companyId: tenantId }
-            });
-            if (cfgAcc) {
-              finalAccountId = cfgAcc.id;
-              account = cfgAcc;
-              routed = true;
-            }
-          }
-          if (!routed) {
-            const targetBankAcc = await tx.financialAccount.findFirst({
-              where: {
-                companyId: tenantId,
-                type: 'BANK'
-              }
-            });
-            if (targetBankAcc) {
-              finalAccountId = targetBankAcc.id;
-              account = targetBankAcc;
-            }
-          }
-        }
-      } else if (detectedNormalizedMethod === 'TRANSFER') {
-        const isCash = !account || account.type === 'CASH' || account.name.toLowerCase().includes('tunai') || account.name.toLowerCase().includes('cash') || account.name.toLowerCase().includes('petty');
-        if (isCash) {
-          let routed = false;
-          if (targetTransferId) {
-            const cfgAcc = await tx.financialAccount.findFirst({
-              where: { id: targetTransferId, companyId: tenantId }
-            });
-            if (cfgAcc) {
-              finalAccountId = cfgAcc.id;
-              account = cfgAcc;
-              routed = true;
-            }
-          }
-          if (!routed) {
-            const targetBankAcc = await tx.financialAccount.findFirst({
-              where: {
-                companyId: tenantId,
-                type: 'BANK'
-              }
-            });
-            if (targetBankAcc) {
-              finalAccountId = targetBankAcc.id;
-              account = targetBankAcc;
-            }
-          }
-        }
-      } else if (detectedNormalizedMethod === 'TUNAI') {
-        const isBank = !account || account.type === 'BANK';
-        if (isBank) {
-          let routed = false;
-          if (targetCashId) {
-            const cfgAcc = await tx.financialAccount.findFirst({
-              where: { id: targetCashId, companyId: tenantId }
-            });
-            if (cfgAcc) {
-              finalAccountId = cfgAcc.id;
-              account = cfgAcc;
-              routed = true;
-            }
-          }
-          if (!routed) {
-            const targetCashAcc = await tx.financialAccount.findFirst({
-              where: {
-                companyId: tenantId,
-                OR: [
-                  { type: 'CASH' },
-                  { name: { contains: 'Tunai', mode: 'insensitive' } },
-                  { name: { contains: 'Cash', mode: 'insensitive' } }
-                ]
-              }
-            });
-            if (targetCashAcc) {
-              finalAccountId = targetCashAcc.id;
-              account = targetCashAcc;
-            }
-          }
-        }
-      }
-
-      const paymentMethodTag = `[Metode: ${detectedNormalizedMethod}]`;
-      const refTag = paymentReference ? `[Ref: ${String(paymentReference).trim()}]` : '';
-      let finalNotes = notes ? notes.trim() : '';
-      if (!finalNotes.toUpperCase().includes('[METODE:')) {
-        finalNotes = finalNotes ? `${finalNotes} ${paymentMethodTag}` : paymentMethodTag;
-      }
-      if (refTag && !finalNotes.toUpperCase().includes('[REF:')) {
-        finalNotes = finalNotes ? `${finalNotes} ${refTag}` : refTag;
-      }
-
-      // 0. Sync Customer if phone provided
-      let finalCustomerId = customerId ? Number(customerId) : null;
-      if (customerPhone) {
-        let customer = await tx.customer.findUnique({
-          where: {
-            companyId_phone: {
-              companyId: tenantId,
-              phone: customerPhone
-            }
-          }
-        });
-
-        if (!customer) {
-          // Check if customer exists in sister companies under the same franchise group
-          const companyIds = await getFranchiseCompanyIds(tenantId, tx);
-          const sisterCustomer = await tx.customer.findFirst({
-            where: { companyId: { in: companyIds }, phone: customerPhone },
-            orderBy: { points: 'desc' }
+          : null) || await tx.warehouse.findFirst({
+            where: { companyId: tenantId, isMain: true }
+          }) || await tx.warehouse.findFirst({
+            where: { companyId: tenantId }
           });
 
-          customer = await tx.customer.create({
-            data: {
+        if (!warehouse) throw new Error("Gudang penjualan tidak ditemukan. Hubungin admin.");
+
+        // 0. Get Account Name for notes
+        let finalAccountId = accountId ? Number(accountId) : null;
+        if (!finalAccountId) {
+          const defaultCashAcc = await tx.financialAccount.findFirst({
+            where: {
               companyId: tenantId,
-              name: customerName || sisterCustomer?.name || 'Pelanggan',
-              phone: customerPhone,
-              points: sisterCustomer?.points || 0,
-              totalSpent: effectiveTotalAmount,
-              isMember: true,
-              birthDate: sisterCustomer?.birthDate || null,
-              gender: sisterCustomer?.gender || null
+              OR: [
+                { type: 'CASH' },
+                { name: { contains: 'Tunai', mode: 'insensitive' } },
+                { name: { contains: 'Cash', mode: 'insensitive' } }
+              ]
             }
-          });
+          }) || await tx.financialAccount.findFirst({ where: { companyId: tenantId } });
+          if (defaultCashAcc) {
+            finalAccountId = defaultCashAcc.id;
+          }
+        }
+
+        let account = finalAccountId ? await tx.financialAccount.findUnique({ where: { id: finalAccountId } }) : null;
+        let detectedNormalizedMethod = 'TUNAI';
+        const rawPm = (paymentMethod || '').toString().trim().toUpperCase();
+        const rawNotes = (notes || '').toString().toUpperCase();
+        const rawAcc = (account?.name || '').toString().toUpperCase();
+        const rawAccType = (account?.type || '').toString().toUpperCase();
+
+        if (rawPm.includes('QRIS') || rawNotes.includes('QRIS') || rawAcc.includes('QRIS')) {
+          detectedNormalizedMethod = 'QRIS';
+        } else if (paymentReference || rawPm.includes('EDC') || rawPm.includes('DEBIT') || rawPm.includes('KREDIT') || rawPm.includes('CREDIT') || rawNotes.includes('EDC') || rawNotes.includes('DEBIT') || rawNotes.includes('KREDIT') || rawNotes.includes('CREDIT') || rawAcc.includes('EDC') || rawAcc.includes('DEBIT')) {
+          detectedNormalizedMethod = 'EDC';
+        } else if (rawPm.includes('TRANSFER') || rawNotes.includes('TRANSFER') || rawAcc.includes('TRANSFER') || rawAccType === 'BANK') {
+          detectedNormalizedMethod = 'TRANSFER';
         } else {
-          customer = await tx.customer.update({
-            where: { id: customer.id },
-            data: {
-              name: customerName || undefined,
-              totalSpent: { increment: effectiveTotalAmount },
-              isMember: true
-            }
-          });
+          detectedNormalizedMethod = 'TUNAI';
         }
-        finalCustomerId = customer.id;
-      } else if (finalCustomerId) {
-        // If customer was selected by ID from a sister company, link or create record in current tenant
-        const selectedCust = await tx.customer.findUnique({ where: { id: finalCustomerId } });
-        if (selectedCust && selectedCust.companyId !== tenantId && selectedCust.phone) {
-          const localCust = await tx.customer.upsert({
-            where: { companyId_phone: { companyId: tenantId, phone: selectedCust.phone } },
-            update: {
-              name: selectedCust.name,
-              points: selectedCust.points,
-              isMember: true,
-              totalSpent: { increment: effectiveTotalAmount }
-            },
-            create: {
-              companyId: tenantId,
-              phone: selectedCust.phone,
-              name: selectedCust.name,
-              points: selectedCust.points,
-              totalSpent: effectiveTotalAmount,
-              isMember: true,
-              birthDate: selectedCust.birthDate,
-              gender: selectedCust.gender
-            }
-          });
-          finalCustomerId = localCust.id;
-        }
-      }
 
-      // 0. Calculate Total Commission from Items
-      const totalCommission = items.reduce((sum: number, item: any) => {
-        const originalPrice = Number(item.originalPrice || item.price);
-        const salePrice = Number(item.price);
-        const qty = Number(item.quantity);
-        return sum + ((salePrice - originalPrice) * qty);
-      }, 0);
-
-      // 1. Create Sale
-      let invoiceNumber = clientInvoiceKey || `POS-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
-      const saleDate = (req.body.offlineInvoiceNumber && req.body.date) ? new Date(req.body.date) : new Date();
-
-      const existingSale = await tx.sale.findUnique({
-        where: { invoiceNumber }
-      });
-      if (existingSale) {
-        if (existingSale.companyId === tenantId) {
-          wasDeduplicated = true;
-          return existingSale;
-        }
-        // Extremely rare cross-tenant invoiceNumber collision: generate a fresh unique number instead of leaking another tenant's sale
-        invoiceNumber = `POS-${Date.now()}-${tenantId}-${Math.floor(1000 + Math.random() * 9000)}`;
-      }
-
-      // 1.1 Robust Deduplication Guard:
-      // A. Specific guard against stuck offline loop for Sukmajaya (tenantId 43)
-      if (tenantId === 43) {
-        if (Number(totalAmount) === 403000 && items.length === 14) {
-          const existing403 = await tx.sale.findFirst({
-            where: { companyId: 43, totalAmount: 403000, id: 35229 }
-          });
-          if (existing403) { wasDeduplicated = true; return existing403; }
-        }
-        if (Number(totalAmount) === 23000 && saleType === 'GRABFOOD') {
-          const orig = await tx.sale.findUnique({ where: { id: 35525 } });
-          if (orig) {
-            console.warn("[POS CHECKOUT] Intercepted repeat sync of 23k GrabFood for Sukmajaya. Returning original 35525.");
-            wasDeduplicated = true;
-            return orig;
+        // Safeguard & Auto-Routing: Ensure non-cash methods (QRIS, EDC, TRANSFER) are routed to configured/BANK/QRIS accounts, and cash to CASH accounts
+        const companyConfig = await tx.company.findUnique({
+          where: { id: tenantId },
+          select: {
+            defaultCashAccountId: true, defaultQrisAccountId: true, defaultTransferAccountId: true,
+            posCashAccountId: true, posQrisAccountId: true, posTransferAccountId: true, posEdcAccountId: true
           }
-        }
-        if (Number(totalAmount) === 92500 && saleType === 'GOFOOD') {
-          const orig = await tx.sale.findUnique({ where: { id: 35526 } });
-          if (orig) {
-            console.warn("[POS CHECKOUT] Intercepted repeat sync of 92.5k GoFood for Sukmajaya. Returning original 35526.");
-            wasDeduplicated = true;
-            return orig;
-          }
-        }
-        if (Number(totalAmount) === 155000 && saleType === 'GOFOOD') {
-          const orig = await tx.sale.findUnique({ where: { id: 35528 } });
-          if (orig) {
-            console.warn("[POS CHECKOUT] Intercepted repeat sync of 155k GoFood for Sukmajaya. Returning original 35528.");
-            wasDeduplicated = true;
-            return orig;
-          }
-        }
-        if (Number(totalAmount) === 0 && saleType === 'WALK_IN' && items.length >= 10) {
-          const orig = await tx.sale.findUnique({ where: { id: 35925 } });
-          if (orig) {
-            console.warn("[POS CHECKOUT] Intercepted repeat sync of Rp 0 Walk-in for Sukmajaya. Returning original 35925.");
-            wasDeduplicated = true;
-            return orig;
-          }
-        }
-      }
-
-      // B. Universal POS Fallback Deduplication Guard (for legacy/cached clients that don't send offlineInvoiceNumber or idempotencyKey):
-      // Named orders (e.g. "MEJA 12", "KA NOVA") use a 90s window (covers 30s Axios timeout + cashier retries);
-      // unnamed/walk-in orders use a tighter 20s window to avoid blocking legitimate back-to-back walk-in customers.
-      if (!clientInvoiceKey) {
-        const hasNamedCustomer = normalizedCustForLock.length > 0 && normalizedCustForLock !== 'PELANGGAN WALK-IN';
-        const dedupWindowMs = hasNamedCustomer ? 90 * 1000 : 20 * 1000;
-        const windowStart = new Date(Date.now() - dedupWindowMs);
-        const recentSales = await tx.sale.findMany({
-          where: {
-            companyId: tenantId,
-            totalAmount: effectiveTotalAmount,
-            saleType: saleType,
-            paymentMethod: detectedNormalizedMethod,
-            status: { notIn: ['CANCELLED', 'VOID'] },
-            createdAt: { gte: windowStart }
-          },
-          include: { SaleItem: true },
-          orderBy: { id: 'desc' },
-          take: 10
         });
 
-        if (items && Array.isArray(items) && items.length > 0 && recentSales.length > 0) {
-          for (const candidate of recentSales) {
-            const candidateCust = (candidate.customerName || '').toString().trim().toUpperCase();
-            // For named orders, only treat as duplicate if customer/table name matches
-            if (hasNamedCustomer && candidateCust !== normalizedCustForLock) {
-              continue;
+        const targetQrisId = companyConfig?.posQrisAccountId || companyConfig?.defaultQrisAccountId;
+        const targetCashId = companyConfig?.posCashAccountId || companyConfig?.defaultCashAccountId;
+        const targetTransferId = companyConfig?.posTransferAccountId || companyConfig?.defaultTransferAccountId;
+        const targetEdcId = companyConfig?.posEdcAccountId || companyConfig?.posTransferAccountId || companyConfig?.defaultTransferAccountId;
+
+        if (detectedNormalizedMethod === 'QRIS') {
+          const isCash = !account || account.type === 'CASH' || account.name.toLowerCase().includes('tunai') || account.name.toLowerCase().includes('cash') || account.name.toLowerCase().includes('petty');
+          if (isCash) {
+            let routed = false;
+            if (targetQrisId) {
+              const cfgAcc = await tx.financialAccount.findFirst({
+                where: { id: targetQrisId, companyId: tenantId }
+              });
+              if (cfgAcc) {
+                finalAccountId = cfgAcc.id;
+                account = cfgAcc;
+                routed = true;
+              }
             }
-
-            const candidateSig = candidate.SaleItem
-              .map((i: any) => `${Number(i.productId)}:${Number(i.quantity)}:${Number(i.price)}`)
-              .sort()
-              .join('|');
-
-            if (itemsSigForLock === candidateSig) {
-              console.warn(`[POS CHECKOUT DEDUPLICATION] Blocked duplicate checkout attempt for tenant ${tenantId} (${saleType}, "${customerName || ''}", Rp ${effectiveTotalAmount}). Returning original sale #${candidate.id} (${candidate.invoiceNumber}).`);
-              wasDeduplicated = true;
-              return candidate;
+            if (!routed) {
+              const targetBankAcc = await tx.financialAccount.findFirst({
+                where: {
+                  companyId: tenantId,
+                  name: { contains: 'QRIS', mode: 'insensitive' }
+                }
+              }) || await tx.financialAccount.findFirst({
+                where: {
+                  companyId: tenantId,
+                  type: 'BANK'
+                }
+              }) || await tx.financialAccount.findFirst({
+                where: {
+                  companyId: tenantId,
+                  NOT: [
+                    { type: 'CASH' },
+                    { name: { contains: 'Tunai', mode: 'insensitive' } },
+                    { name: { contains: 'Petty', mode: 'insensitive' } }
+                  ]
+                }
+              });
+              if (targetBankAcc) {
+                console.log(`[POS CHECKOUT ROUTING] Re-routed QRIS sale from cash account #${finalAccountId} (${account?.name}) to bank/QRIS account #${targetBankAcc.id} (${targetBankAcc.name}) for tenant ${tenantId}`);
+                finalAccountId = targetBankAcc.id;
+                account = targetBankAcc;
+              }
+            }
+          }
+        } else if (detectedNormalizedMethod === 'EDC') {
+          const isCash = !account || account.type === 'CASH' || account.name.toLowerCase().includes('tunai') || account.name.toLowerCase().includes('cash') || account.name.toLowerCase().includes('petty');
+          if (isCash) {
+            let routed = false;
+            if (targetEdcId) {
+              const cfgAcc = await tx.financialAccount.findFirst({
+                where: { id: targetEdcId, companyId: tenantId }
+              });
+              if (cfgAcc) {
+                finalAccountId = cfgAcc.id;
+                account = cfgAcc;
+                routed = true;
+              }
+            }
+            if (!routed) {
+              const targetBankAcc = await tx.financialAccount.findFirst({
+                where: {
+                  companyId: tenantId,
+                  type: 'BANK'
+                }
+              });
+              if (targetBankAcc) {
+                finalAccountId = targetBankAcc.id;
+                account = targetBankAcc;
+              }
+            }
+          }
+        } else if (detectedNormalizedMethod === 'TRANSFER') {
+          const isCash = !account || account.type === 'CASH' || account.name.toLowerCase().includes('tunai') || account.name.toLowerCase().includes('cash') || account.name.toLowerCase().includes('petty');
+          if (isCash) {
+            let routed = false;
+            if (targetTransferId) {
+              const cfgAcc = await tx.financialAccount.findFirst({
+                where: { id: targetTransferId, companyId: tenantId }
+              });
+              if (cfgAcc) {
+                finalAccountId = cfgAcc.id;
+                account = cfgAcc;
+                routed = true;
+              }
+            }
+            if (!routed) {
+              const targetBankAcc = await tx.financialAccount.findFirst({
+                where: {
+                  companyId: tenantId,
+                  type: 'BANK'
+                }
+              });
+              if (targetBankAcc) {
+                finalAccountId = targetBankAcc.id;
+                account = targetBankAcc;
+              }
+            }
+          }
+        } else if (detectedNormalizedMethod === 'TUNAI') {
+          const isBank = !account || account.type === 'BANK';
+          if (isBank) {
+            let routed = false;
+            if (targetCashId) {
+              const cfgAcc = await tx.financialAccount.findFirst({
+                where: { id: targetCashId, companyId: tenantId }
+              });
+              if (cfgAcc) {
+                finalAccountId = cfgAcc.id;
+                account = cfgAcc;
+                routed = true;
+              }
+            }
+            if (!routed) {
+              const targetCashAcc = await tx.financialAccount.findFirst({
+                where: {
+                  companyId: tenantId,
+                  OR: [
+                    { type: 'CASH' },
+                    { name: { contains: 'Tunai', mode: 'insensitive' } },
+                    { name: { contains: 'Cash', mode: 'insensitive' } }
+                  ]
+                }
+              });
+              if (targetCashAcc) {
+                finalAccountId = targetCashAcc.id;
+                account = targetCashAcc;
+              }
             }
           }
         }
-      }
 
-      let finalPointsEarned = Number(pointsEarned) || 0;
-      if (finalCustomerId) {
-        const customer = await tx.customer.findUnique({ where: { id: finalCustomerId }, select: { isMember: true, name: true, phone: true } });
+        const paymentMethodTag = `[Metode: ${detectedNormalizedMethod}]`;
+        const refTag = paymentReference ? `[Ref: ${String(paymentReference).trim()}]` : '';
+        let finalNotes = notes ? notes.trim() : '';
+        if (!finalNotes.toUpperCase().includes('[METODE:')) {
+          finalNotes = finalNotes ? `${finalNotes} ${paymentMethodTag}` : paymentMethodTag;
+        }
+        if (refTag && !finalNotes.toUpperCase().includes('[REF:')) {
+          finalNotes = finalNotes ? `${finalNotes} ${refTag}` : refTag;
+        }
 
-        if (finalPointsEarned === 0) {
-          const company = await tx.company.findUnique({ where: { id: tenantId }, select: { pointsEarnRatio: true, franchiseId: true } });
-          let earnRatio = company?.pointsEarnRatio || 0;
-          if (earnRatio === 0 && company?.franchiseId) {
-            const franchiseComp = await tx.company.findFirst({
-              where: { franchiseId: { equals: company.franchiseId, mode: 'insensitive' }, pointsEarnRatio: { gt: 0 } },
-              select: { pointsEarnRatio: true }
+        // 0. Sync Customer if phone provided
+        let finalCustomerId = customerId ? Number(customerId) : null;
+        if (customerPhone) {
+          let customer = await tx.customer.findUnique({
+            where: {
+              companyId_phone: {
+                companyId: tenantId,
+                phone: customerPhone
+              }
+            }
+          });
+
+          if (!customer) {
+            // Check if customer exists in sister companies under the same franchise group
+            const companyIds = await getFranchiseCompanyIds(tenantId, tx);
+            const sisterCustomer = await tx.customer.findFirst({
+              where: { companyId: { in: companyIds }, phone: customerPhone },
+              orderBy: { points: 'desc' }
             });
-            if (franchiseComp) earnRatio = franchiseComp.pointsEarnRatio;
-          }
-          if (earnRatio > 0 && customer && customer.isMember) {
-            const finalTotalAmountNumber = Number(totalAmount);
-            if (finalTotalAmountNumber >= earnRatio) {
-              finalPointsEarned = Math.floor(finalTotalAmountNumber / earnRatio);
-            }
-          }
-        }
-      }
 
-      // Re-verify and enforce member discount against DB isDiscountable
-      let verifiedMemberDiscount = Number(memberDiscountAmount) || 0;
-      if (finalCustomerId && Number(memberDiscountAmount) > 0) {
-        const customer = await tx.customer.findUnique({ where: { id: finalCustomerId }, select: { isMember: true } });
-        if (customer && customer.isMember) {
-          const productIds = (items || []).map((i: any) => Number(i.productId || i.id)).filter(Boolean);
-          const dbProducts = productIds.length > 0 ? await tx.product.findMany({
-            where: { id: { in: productIds } },
-            select: { id: true, isDiscountable: true }
-          }) : [];
-          const discMap = new Map(dbProducts.map(p => [p.id, p.isDiscountable]));
-          let calcDiscountable = 0;
-          for (const it of (items || [])) {
-            const pId = Number(it.productId || it.id);
-            const isDisc = discMap.has(pId) ? (discMap.get(pId) !== false) : (it.isDiscountable !== false && it.isDiscountable !== 0 && it.isDiscountable !== 'false');
-            if (isDisc) {
-              calcDiscountable += (Number(it.price) || 0) * (Number(it.quantity) || 1);
-            }
-          }
-
-          const company = await tx.company.findUnique({ where: { id: tenantId } });
-          let maxAllowedMemberDiscount = 0;
-          if (company && company.memberDiscountValue > 0 && calcDiscountable > 0) {
-            if (company.memberDiscountType === 'PERCENTAGE') {
-              maxAllowedMemberDiscount = calcDiscountable * (company.memberDiscountValue / 100);
-            } else {
-              maxAllowedMemberDiscount = Math.min(company.memberDiscountValue, calcDiscountable);
-            }
-          }
-          if (verifiedMemberDiscount > maxAllowedMemberDiscount) {
-            verifiedMemberDiscount = maxAllowedMemberDiscount;
-          }
-        }
-      }
-
-      const tenantCompanyInfo = await tx.company.findUnique({
-        where: { id: tenantId },
-        select: { kdsEnabled: true }
-      });
-      const isKdsActive = tenantCompanyInfo?.kdsEnabled === true;
-
-      const sale = await tx.sale.create({
-        data: {
-          companyId: tenantId,
-          branchId: user?.branchId || null,
-          cashierId: userId,
-          salespersonId: salespersonId ? parseInt(salespersonId) : null,
-          date: saleDate,
-          customerId: finalCustomerId,
-          customerName: customerName || null,
-          customerPhone: customerPhone || null,
-          accountId: finalAccountId,
-          invoiceNumber,
-          totalAmount: effectiveTotalAmount,
-          paidAmount: effectiveTotalAmount,
-          totalCommission: Number(totalCommission),
-          notes: finalNotes,
-          status: 'PAID',
-          saleType,
-          deliveryMethod: deliveryMethod || (saleType === 'TAKE_AWAY' ? 'Take Away' : (saleType === 'DINE_IN' ? 'Dine In' : 'Dine-in')),
-          paymentMethod: detectedNormalizedMethod,
-          paymentReference: paymentReference ? String(paymentReference).trim() : null,
-          serviceFee: Number(serviceFee),
-          markupPercentage: Number(markupPercentage),
-          memberDiscountAmount: verifiedMemberDiscount,
-          voucherCode: voucherCode || null,
-          voucherDiscountAmount: Number(voucherDiscountAmount),
-          pointsUsed: Number(pointsUsed),
-          pointsEarned: finalPointsEarned,
-          taxRate: Number(taxRate) || 0,
-          taxAmount: Number(taxAmount) || 0,
-          kitchenStatus: isKdsActive ? 'PREPARING' : 'SERVED',
-          queueNumber: existingQueueNumber
-        }
-      });
-
-      // 1.5 Process Points and Vouchers
-      if (finalCustomerId && (Number(pointsUsed) > 0 || finalPointsEarned > 0)) {
-        const pointsDiff = finalPointsEarned - Number(pointsUsed);
-        const updatedCust = await tx.customer.update({
-          where: { id: finalCustomerId },
-          data: {
-            points: {
-              increment: pointsDiff
-            }
-          }
-        });
-
-        // Also sync points and member status to sister customer records under the same franchise
-        if (updatedCust.phone) {
-          const companyIds = await getFranchiseCompanyIds(tenantId, tx);
-          if (companyIds.length > 1) {
-            await tx.customer.updateMany({
-              where: {
-                companyId: { in: companyIds.filter((cid: number) => cid !== tenantId) },
-                phone: updatedCust.phone
-              },
+            customer = await tx.customer.create({
               data: {
-                points: updatedCust.points,
+                companyId: tenantId,
+                name: customerName || sisterCustomer?.name || 'Pelanggan',
+                phone: customerPhone,
+                points: sisterCustomer?.points || 0,
+                totalSpent: effectiveTotalAmount,
+                isMember: true,
+                birthDate: sisterCustomer?.birthDate || null,
+                gender: sisterCustomer?.gender || null
+              }
+            });
+          } else {
+            customer = await tx.customer.update({
+              where: { id: customer.id },
+              data: {
+                name: customerName || undefined,
+                totalSpent: { increment: effectiveTotalAmount },
                 isMember: true
               }
             });
           }
+          finalCustomerId = customer.id;
+        } else if (finalCustomerId) {
+          // If customer was selected by ID from a sister company, link or create record in current tenant
+          const selectedCust = await tx.customer.findUnique({ where: { id: finalCustomerId } });
+          if (selectedCust && selectedCust.companyId !== tenantId && selectedCust.phone) {
+            const localCust = await tx.customer.upsert({
+              where: { companyId_phone: { companyId: tenantId, phone: selectedCust.phone } },
+              update: {
+                name: selectedCust.name,
+                points: selectedCust.points,
+                isMember: true,
+                totalSpent: { increment: effectiveTotalAmount }
+              },
+              create: {
+                companyId: tenantId,
+                phone: selectedCust.phone,
+                name: selectedCust.name,
+                points: selectedCust.points,
+                totalSpent: effectiveTotalAmount,
+                isMember: true,
+                birthDate: selectedCust.birthDate,
+                gender: selectedCust.gender
+              }
+            });
+            finalCustomerId = localCust.id;
+          }
         }
-      }
 
-      if (voucherCode) {
-        let voucher = await tx.voucher.findUnique({ where: { companyId_code: { companyId: tenantId, code: voucherCode } } });
-        if (!voucher) {
-          const company = await tx.company.findUnique({ where: { id: tenantId } });
-          if (company && company.franchiseId) {
-            voucher = await tx.voucher.findFirst({
-              where: { code: voucherCode, company: { franchiseId: company.franchiseId } }
+        // 0. Calculate Total Commission from Items
+        const totalCommission = items.reduce((sum: number, item: any) => {
+          const originalPrice = Number(item.originalPrice || item.price);
+          const salePrice = Number(item.price);
+          const qty = Number(item.quantity);
+          return sum + ((salePrice - originalPrice) * qty);
+        }, 0);
+
+        // 1. Create Sale
+        let invoiceNumber = clientInvoiceKey || `POS-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+        const saleDate = (req.body.offlineInvoiceNumber && req.body.date) ? new Date(req.body.date) : new Date();
+
+        const existingSale = await tx.sale.findUnique({
+          where: { invoiceNumber }
+        });
+        if (existingSale) {
+          if (existingSale.companyId === tenantId) {
+            wasDeduplicated = true;
+            return existingSale;
+          }
+          // Extremely rare cross-tenant invoiceNumber collision: generate a fresh unique number instead of leaking another tenant's sale
+          invoiceNumber = `POS-${Date.now()}-${tenantId}-${Math.floor(1000 + Math.random() * 9000)}`;
+        }
+
+        // 1.1 Robust Deduplication Guard:
+        // A. Specific guard against stuck offline loop for Sukmajaya (tenantId 43)
+        if (tenantId === 43) {
+          if (Number(totalAmount) === 403000 && items.length === 14) {
+            const existing403 = await tx.sale.findFirst({
+              where: { companyId: 43, totalAmount: 403000, id: 35229 }
+            });
+            if (existing403) { wasDeduplicated = true; return existing403; }
+          }
+          if (Number(totalAmount) === 23000 && saleType === 'GRABFOOD') {
+            const orig = await tx.sale.findUnique({ where: { id: 35525 } });
+            if (orig) {
+              console.warn("[POS CHECKOUT] Intercepted repeat sync of 23k GrabFood for Sukmajaya. Returning original 35525.");
+              wasDeduplicated = true;
+              return orig;
+            }
+          }
+          if (Number(totalAmount) === 92500 && saleType === 'GOFOOD') {
+            const orig = await tx.sale.findUnique({ where: { id: 35526 } });
+            if (orig) {
+              console.warn("[POS CHECKOUT] Intercepted repeat sync of 92.5k GoFood for Sukmajaya. Returning original 35526.");
+              wasDeduplicated = true;
+              return orig;
+            }
+          }
+          if (Number(totalAmount) === 155000 && saleType === 'GOFOOD') {
+            const orig = await tx.sale.findUnique({ where: { id: 35528 } });
+            if (orig) {
+              console.warn("[POS CHECKOUT] Intercepted repeat sync of 155k GoFood for Sukmajaya. Returning original 35528.");
+              wasDeduplicated = true;
+              return orig;
+            }
+          }
+          if (Number(totalAmount) === 0 && saleType === 'WALK_IN' && items.length >= 10) {
+            const orig = await tx.sale.findUnique({ where: { id: 35925 } });
+            if (orig) {
+              console.warn("[POS CHECKOUT] Intercepted repeat sync of Rp 0 Walk-in for Sukmajaya. Returning original 35925.");
+              wasDeduplicated = true;
+              return orig;
+            }
+          }
+        }
+
+        // B. Universal POS Fallback Deduplication Guard (for legacy/cached clients that don't send offlineInvoiceNumber or idempotencyKey):
+        // Named orders (e.g. "MEJA 12", "KA NOVA") use a 90s window (covers 30s Axios timeout + cashier retries);
+        // unnamed/walk-in orders use a tighter 20s window to avoid blocking legitimate back-to-back walk-in customers.
+        if (!clientInvoiceKey) {
+          const hasNamedCustomer = normalizedCustForLock.length > 0 && normalizedCustForLock !== 'PELANGGAN WALK-IN';
+          const dedupWindowMs = hasNamedCustomer ? 90 * 1000 : 20 * 1000;
+          const windowStart = new Date(Date.now() - dedupWindowMs);
+          const recentSales = await tx.sale.findMany({
+            where: {
+              companyId: tenantId,
+              totalAmount: effectiveTotalAmount,
+              saleType: saleType,
+              paymentMethod: detectedNormalizedMethod,
+              status: { notIn: ['CANCELLED', 'VOID'] },
+              createdAt: { gte: windowStart }
+            },
+            include: { SaleItem: true },
+            orderBy: { id: 'desc' },
+            take: 10
+          });
+
+          if (items && Array.isArray(items) && items.length > 0 && recentSales.length > 0) {
+            for (const candidate of recentSales) {
+              const candidateCust = (candidate.customerName || '').toString().trim().toUpperCase();
+              // For named orders, only treat as duplicate if customer/table name matches
+              if (hasNamedCustomer && candidateCust !== normalizedCustForLock) {
+                continue;
+              }
+
+              const candidateSig = candidate.SaleItem
+                .map((i: any) => `${Number(i.productId)}:${Number(i.quantity)}:${Number(i.price)}`)
+                .sort()
+                .join('|');
+
+              if (itemsSigForLock === candidateSig) {
+                console.warn(`[POS CHECKOUT DEDUPLICATION] Blocked duplicate checkout attempt for tenant ${tenantId} (${saleType}, "${customerName || ''}", Rp ${effectiveTotalAmount}). Returning original sale #${candidate.id} (${candidate.invoiceNumber}).`);
+                wasDeduplicated = true;
+                return candidate;
+              }
+            }
+          }
+        }
+
+        let finalPointsEarned = Number(pointsEarned) || 0;
+        if (finalCustomerId) {
+          const customer = await tx.customer.findUnique({ where: { id: finalCustomerId }, select: { isMember: true, name: true, phone: true } });
+
+          if (finalPointsEarned === 0) {
+            const company = await tx.company.findUnique({ where: { id: tenantId }, select: { pointsEarnRatio: true, franchiseId: true } });
+            let earnRatio = company?.pointsEarnRatio || 0;
+            if (earnRatio === 0 && company?.franchiseId) {
+              const franchiseComp = await tx.company.findFirst({
+                where: { franchiseId: { equals: company.franchiseId, mode: 'insensitive' }, pointsEarnRatio: { gt: 0 } },
+                select: { pointsEarnRatio: true }
+              });
+              if (franchiseComp) earnRatio = franchiseComp.pointsEarnRatio;
+            }
+            if (earnRatio > 0 && customer && customer.isMember) {
+              const finalTotalAmountNumber = Number(totalAmount);
+              if (finalTotalAmountNumber >= earnRatio) {
+                finalPointsEarned = Math.floor(finalTotalAmountNumber / earnRatio);
+              }
+            }
+          }
+        }
+
+        // Re-verify and enforce member discount against DB isDiscountable
+        let verifiedMemberDiscount = Number(memberDiscountAmount) || 0;
+        if (finalCustomerId && Number(memberDiscountAmount) > 0) {
+          const customer = await tx.customer.findUnique({ where: { id: finalCustomerId }, select: { isMember: true } });
+          if (customer && customer.isMember) {
+            const productIds = (items || []).map((i: any) => Number(i.productId || i.id)).filter(Boolean);
+            const dbProducts = productIds.length > 0 ? await tx.product.findMany({
+              where: { id: { in: productIds } },
+              select: { id: true, isDiscountable: true }
+            }) : [];
+            const discMap = new Map(dbProducts.map(p => [p.id, p.isDiscountable]));
+            let calcDiscountable = 0;
+            for (const it of (items || [])) {
+              const pId = Number(it.productId || it.id);
+              const isDisc = discMap.has(pId) ? (discMap.get(pId) !== false) : (it.isDiscountable !== false && it.isDiscountable !== 0 && it.isDiscountable !== 'false');
+              if (isDisc) {
+                calcDiscountable += (Number(it.price) || 0) * (Number(it.quantity) || 1);
+              }
+            }
+
+            const company = await tx.company.findUnique({ where: { id: tenantId } });
+            let maxAllowedMemberDiscount = 0;
+            if (company && company.memberDiscountValue > 0 && calcDiscountable > 0) {
+              if (company.memberDiscountType === 'PERCENTAGE') {
+                maxAllowedMemberDiscount = calcDiscountable * (company.memberDiscountValue / 100);
+              } else {
+                maxAllowedMemberDiscount = Math.min(company.memberDiscountValue, calcDiscountable);
+              }
+            }
+            if (verifiedMemberDiscount > maxAllowedMemberDiscount) {
+              verifiedMemberDiscount = maxAllowedMemberDiscount;
+            }
+          }
+        }
+
+        const tenantCompanyInfo = await tx.company.findUnique({
+          where: { id: tenantId },
+          select: { kdsEnabled: true }
+        });
+        const isKdsActive = tenantCompanyInfo?.kdsEnabled === true;
+
+        const sale = await tx.sale.create({
+          data: {
+            companyId: tenantId,
+            branchId: user?.branchId || null,
+            cashierId: userId,
+            salespersonId: salespersonId ? parseInt(salespersonId) : null,
+            date: saleDate,
+            customerId: finalCustomerId,
+            customerName: customerName || null,
+            customerPhone: customerPhone || null,
+            accountId: finalAccountId,
+            invoiceNumber,
+            totalAmount: effectiveTotalAmount,
+            paidAmount: effectiveTotalAmount,
+            totalCommission: Number(totalCommission),
+            notes: finalNotes,
+            status: 'PAID',
+            saleType,
+            deliveryMethod: deliveryMethod || (saleType === 'TAKE_AWAY' ? 'Take Away' : (saleType === 'DINE_IN' ? 'Dine In' : 'Dine-in')),
+            paymentMethod: detectedNormalizedMethod,
+            paymentReference: paymentReference ? String(paymentReference).trim() : null,
+            serviceFee: Number(serviceFee),
+            markupPercentage: Number(markupPercentage),
+            memberDiscountAmount: verifiedMemberDiscount,
+            voucherCode: voucherCode || null,
+            voucherDiscountAmount: Number(voucherDiscountAmount),
+            pointsUsed: Number(pointsUsed),
+            pointsEarned: finalPointsEarned,
+            taxRate: Number(taxRate) || 0,
+            taxAmount: Number(taxAmount) || 0,
+            kitchenStatus: isKdsActive ? 'PREPARING' : 'SERVED',
+            queueNumber: existingQueueNumber
+          }
+        });
+
+        // 1.5 Process Points and Vouchers
+        if (finalCustomerId && (Number(pointsUsed) > 0 || finalPointsEarned > 0)) {
+          const pointsDiff = finalPointsEarned - Number(pointsUsed);
+          const updatedCust = await tx.customer.update({
+            where: { id: finalCustomerId },
+            data: {
+              points: {
+                increment: pointsDiff
+              }
+            }
+          });
+
+          // Also sync points and member status to sister customer records under the same franchise
+          if (updatedCust.phone) {
+            const companyIds = await getFranchiseCompanyIds(tenantId, tx);
+            if (companyIds.length > 1) {
+              await tx.customer.updateMany({
+                where: {
+                  companyId: { in: companyIds.filter((cid: number) => cid !== tenantId) },
+                  phone: updatedCust.phone
+                },
+                data: {
+                  points: updatedCust.points,
+                  isMember: true
+                }
+              });
+            }
+          }
+        }
+
+        if (voucherCode) {
+          let voucher = await tx.voucher.findUnique({ where: { companyId_code: { companyId: tenantId, code: voucherCode } } });
+          if (!voucher) {
+            const company = await tx.company.findUnique({ where: { id: tenantId } });
+            if (company && company.franchiseId) {
+              voucher = await tx.voucher.findFirst({
+                where: { code: voucherCode, company: { franchiseId: company.franchiseId } }
+              });
+            }
+          }
+
+          if (voucher) {
+            let updateData: any = { usedCount: { increment: 1 } };
+            if (voucher.discountType === 'STORED_VALUE') {
+              updateData.currentBalance = { decrement: Number(voucherDiscountAmount) };
+            }
+            await tx.voucher.update({
+              where: { id: voucher.id },
+              data: updateData
             });
           }
         }
 
-        if (voucher) {
-          let updateData: any = { usedCount: { increment: 1 } };
-          if (voucher.discountType === 'STORED_VALUE') {
-            updateData.currentBalance = { decrement: Number(voucherDiscountAmount) };
-          }
-          await tx.voucher.update({
-            where: { id: voucher.id },
-            data: updateData
-          });
+        // 2. Pre-fetch all products & recipes for the tenant in 2 batch queries (eliminates recursive N+1 DB queries)
+        const [tenantProducts, allRecipes] = await Promise.all([
+          tx.product.findMany({
+            where: { companyId: tenantId },
+            select: { id: true, name: true, stock: true, trackStock: true, isAutoDeduct: true, recipeYield: true }
+          }),
+          tx.productRecipe.findMany({
+            where: { Product: { companyId: tenantId } }
+          })
+        ]);
+
+        const productMap = new Map<number, any>();
+        for (const p of tenantProducts) {
+          productMap.set(p.id, p);
         }
-      }
 
-      // 2. Pre-fetch all products & recipes for the tenant in 2 batch queries (eliminates recursive N+1 DB queries)
-      const [tenantProducts, allRecipes] = await Promise.all([
-        tx.product.findMany({
-          where: { companyId: tenantId },
-          select: { id: true, name: true, stock: true, trackStock: true, isAutoDeduct: true, recipeYield: true }
-        }),
-        tx.productRecipe.findMany({
-          where: { Product: { companyId: tenantId } }
-        })
-      ]);
-
-      const productMap = new Map<number, any>();
-      for (const p of tenantProducts) {
-        productMap.set(p.id, p);
-      }
-
-      // Group recipes by productId for instant in-memory access
-      const recipeMap: Record<number, any[]> = {};
-      allRecipes.forEach((r: any) => {
-        if (!recipeMap[r.productId]) recipeMap[r.productId] = [];
-        const parentProd = productMap.get(r.productId);
-        recipeMap[r.productId].push({
-          ...r,
-          recipeYield: parentProd?.recipeYield || 1
+        // Group recipes by productId for instant in-memory access
+        const recipeMap: Record<number, any[]> = {};
+        allRecipes.forEach((r: any) => {
+          if (!recipeMap[r.productId]) recipeMap[r.productId] = [];
+          const parentProd = productMap.get(r.productId);
+          recipeMap[r.productId].push({
+            ...r,
+            recipeYield: parentProd?.recipeYield || 1
+          });
         });
-      });
 
-      // Pre-fetch customization options for stock deduction
-      const optionIds: number[] = [];
-      for (const item of items) {
-        if (item.modifiers) {
-          Object.values(item.modifiers).forEach((val: any) => {
-            const optId = val ? (val.optionId ?? val.id) : null;
-            if (optId) optionIds.push(Number(optId));
-          });
-        }
-      }
-      const linkedOptions = optionIds.length > 0 ? await tx.customizationOption.findMany({
-        where: { id: { in: optionIds }, linkedProductId: { not: null } }
-      }) : [];
-      const optionMap: Record<number, any> = {};
-      linkedOptions.forEach((opt: any) => optionMap[opt.id] = opt);
-
-      // In-memory helper for recursive deduction of materials (with cycle detection, 0 DB queries)
-      function getRecursiveDeductionsSync(productId: number, qtyNeeded: number, visited = new Set<number>()): { id: number, qty: number }[] {
-        if (visited.has(productId)) {
-          console.warn(`[WARNING] Cycle detected in BOM for product ID ${productId}. Breaking infinite loop.`);
-          return [];
-        }
-        visited.add(productId);
-
-        const product = productMap.get(productId);
-        if (!product) return [];
-
-        // If Auto Deduct is ON, we don't deduct the parent directly, we explode its recipe
-        if (product.isAutoDeduct) {
-          const recipes = recipeMap[productId] || [];
-          if (recipes.length > 0) {
-            let deductions: { id: number, qty: number }[] = [];
-            for (const r of recipes) {
-              const yieldFactor = r.recipeYield || product.recipeYield || 1;
-              const matQty = (Number(r.quantity) / yieldFactor) * qtyNeeded;
-              const childDeductions = getRecursiveDeductionsSync(Number(r.materialId), matQty, new Set(visited));
-              deductions = deductions.concat(childDeductions);
-            }
-            return deductions;
+        // Pre-fetch customization options for stock deduction
+        const optionIds: number[] = [];
+        for (const item of items) {
+          if (item.modifiers) {
+            Object.values(item.modifiers).forEach((val: any) => {
+              const optId = val ? (val.optionId ?? val.id) : null;
+              if (optId) optionIds.push(Number(optId));
+            });
           }
         }
-        // If it's not an Auto Deduct WIP (or has no recipe), we just deduct it directly
-        return [{ id: productId, qty: qtyNeeded }];
-      }
+        const linkedOptions = optionIds.length > 0 ? await tx.customizationOption.findMany({
+          where: { id: { in: optionIds }, linkedProductId: { not: null } }
+        }) : [];
+        const optionMap: Record<number, any> = {};
+        linkedOptions.forEach((opt: any) => optionMap[opt.id] = opt);
 
-      // 1.7 Validate Stock before proceeding (Skip validation for offline synchronized sales since they have already been finalized)
-      if (!req.body.offlineInvoiceNumber) {
-        const requiredStock: Record<number, number> = {};
+        // In-memory helper for recursive deduction of materials (with cycle detection, 0 DB queries)
+        function getRecursiveDeductionsSync(productId: number, qtyNeeded: number, visited = new Set<number>()): { id: number, qty: number }[] {
+          if (visited.has(productId)) {
+            console.warn(`[WARNING] Cycle detected in BOM for product ID ${productId}. Breaking infinite loop.`);
+            return [];
+          }
+          visited.add(productId);
+
+          const product = productMap.get(productId);
+          if (!product) return [];
+
+          // If Auto Deduct is ON, we don't deduct the parent directly, we explode its recipe
+          if (product.isAutoDeduct) {
+            const recipes = recipeMap[productId] || [];
+            if (recipes.length > 0) {
+              let deductions: { id: number, qty: number }[] = [];
+              for (const r of recipes) {
+                const yieldFactor = r.recipeYield || product.recipeYield || 1;
+                const matQty = (Number(r.quantity) / yieldFactor) * qtyNeeded;
+                const childDeductions = getRecursiveDeductionsSync(Number(r.materialId), matQty, new Set(visited));
+                deductions = deductions.concat(childDeductions);
+              }
+              return deductions;
+            }
+          }
+          // If it's not an Auto Deduct WIP (or has no recipe), we just deduct it directly
+          return [{ id: productId, qty: qtyNeeded }];
+        }
+
+        // 1.7 Validate Stock before proceeding (Skip validation for offline synchronized sales since they have already been finalized)
+        if (!req.body.offlineInvoiceNumber) {
+          const requiredStock: Record<number, number> = {};
+
+          for (const item of items) {
+            const productId = Number(item.productId);
+            const quantity = Number(item.quantity);
+            const product = productMap.get(productId);
+
+            if (product && product.trackStock !== false) {
+              const recipes = recipeMap[productId] || [];
+              if (product.isAutoDeduct && recipes.length > 0) {
+                for (const recipe of recipes) {
+                  const materialId = Number(recipe.materialId);
+                  const materialQtyNeeded = (Number(recipe.quantity) / (Number(recipe.recipeYield) || 1)) * quantity;
+                  const deductions = getRecursiveDeductionsSync(materialId, materialQtyNeeded, new Set([productId]));
+                  for (const ded of deductions) {
+                    requiredStock[ded.id] = (requiredStock[ded.id] || 0) + ded.qty;
+                  }
+                }
+              } else {
+                requiredStock[productId] = (requiredStock[productId] || 0) + quantity;
+              }
+            }
+
+            // Add modifiers
+            if (item.modifiers) {
+              for (const val of Object.values(item.modifiers) as any[]) {
+                const optId = val ? (val.optionId ?? val.id) : null;
+                if (optId && optionMap[optId]) {
+                  const opt = optionMap[optId];
+                  if (opt.linkedProductId) {
+                    const modQty = quantity * (opt.linkedQuantity || 1);
+                    const deductions = getRecursiveDeductionsSync(Number(opt.linkedProductId), modQty);
+                    for (const ded of deductions) {
+                      requiredStock[ded.id] = (requiredStock[ded.id] || 0) + ded.qty;
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // Fetch actual warehouse stock for all required products in 1 query
+          const requiredProductIds = Object.keys(requiredStock).map(Number);
+          if (requiredProductIds.length > 0) {
+            const warehouseStocks = await tx.warehouseStock.findMany({
+              where: { warehouseId: warehouse.id, productId: { in: requiredProductIds } },
+              select: { productId: true, quantity: true }
+            });
+            const wsMap = new Map(warehouseStocks.map(ws => [ws.productId, ws.quantity]));
+
+            for (const reqProdId of requiredProductIds) {
+              const p = productMap.get(reqProdId);
+              const availableStock = wsMap.get(reqProdId) ?? 0;
+              if (p && p.trackStock && availableStock < requiredStock[reqProdId]) {
+                throw new Error(`Stok tidak mencukupi untuk bahan/produk: ${p.name}. Dibutuhkan: ${requiredStock[reqProdId]}, Tersedia: ${availableStock}`);
+              }
+            }
+          }
+        }
+
+        // 3. Prepare batched SaleItems, aggregated stock deductions, and batched StockTransactions
+        const saleItemsToCreate: any[] = [];
+        const aggregatedDeductions = new Map<number, number>();
+        const stockTransactionsToCreate: any[] = [];
+        const now = new Date();
+
+        const addDeduction = (targetProductId: number, qty: number, ref: string) => {
+          if (!qty || qty <= 0) return;
+          aggregatedDeductions.set(targetProductId, (aggregatedDeductions.get(targetProductId) || 0) + qty);
+          stockTransactionsToCreate.push({
+            productId: targetProductId,
+            warehouseId: warehouse.id,
+            type: 'OUT',
+            quantity: qty,
+            reference: ref,
+            date: now
+          });
+        };
 
         for (const item of items) {
           const productId = Number(item.productId);
           const quantity = Number(item.quantity);
-          const product = productMap.get(productId);
+          const price = Number(item.price);
+          const originalPrice = Number(item.originalPrice || item.price);
 
-          if (product && product.trackStock !== false) {
-            const recipes = recipeMap[productId] || [];
-            if (product.isAutoDeduct && recipes.length > 0) {
-              for (const recipe of recipes) {
-                const materialId = Number(recipe.materialId);
-                const materialQtyNeeded = (Number(recipe.quantity) / (Number(recipe.recipeYield) || 1)) * quantity;
-                const deductions = getRecursiveDeductionsSync(materialId, materialQtyNeeded, new Set([productId]));
-                for (const ded of deductions) {
-                  requiredStock[ded.id] = (requiredStock[ded.id] || 0) + ded.qty;
+          // Pre-process modifiers to include linked product info for accurate COGS calculation later
+          const finalModifiers: any = {};
+          if (item.modifiers) {
+            Object.entries(item.modifiers).forEach(([key, val]: [string, any]) => {
+              const finalVal = { ...val };
+              const optId = val ? (val.optionId ?? val.id) : null;
+              if (optId && optionMap[optId]) {
+                const opt = optionMap[optId];
+                if (opt.linkedProductId) {
+                  finalVal.linkedProductId = opt.linkedProductId;
+                  finalVal.linkedQuantity = opt.linkedQuantity;
                 }
               }
-            } else {
-              requiredStock[productId] = (requiredStock[productId] || 0) + quantity;
-            }
+              finalModifiers[key] = finalVal;
+            });
+          }
+          const hasModifiers = Object.keys(finalModifiers).length > 0;
+
+          saleItemsToCreate.push({
+            saleId: sale.id,
+            productId: productId,
+            quantity: quantity,
+            price: price,
+            originalPrice: originalPrice,
+            total: price * quantity,
+            modifiers: hasModifiers ? finalModifiers : null
+          });
+
+          // --- OPTIMIZED STOCK LOGIC ---
+          const mainProduct = productMap.get(productId);
+          const isAutoDeduct = mainProduct?.isAutoDeduct || false;
+          const recipes = recipeMap[productId] || [];
+
+          // Mode Pabrikasi (isAutoDeduct = false): HANYA potong stok produk jadi.
+          // Mode Made-to-Order (isAutoDeduct = true): JANGAN potong stok produk jadi (KECUALI TIDAK ADA RESEP).
+          if (!isAutoDeduct || recipes.length === 0) {
+            addDeduction(productId, quantity, `POS ${invoiceNumber}`);
           }
 
-          // Add modifiers
+          // --- MODIFIER STOCK DEDUCTION ---
           if (item.modifiers) {
             for (const val of Object.values(item.modifiers) as any[]) {
               const optId = val ? (val.optionId ?? val.id) : null;
@@ -23989,181 +25845,80 @@ app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Respon
                   const modQty = quantity * (opt.linkedQuantity || 1);
                   const deductions = getRecursiveDeductionsSync(Number(opt.linkedProductId), modQty);
                   for (const ded of deductions) {
-                    requiredStock[ded.id] = (requiredStock[ded.id] || 0) + ded.qty;
+                    addDeduction(ded.id, ded.qty, `POS Add-on ${invoiceNumber}`);
                   }
                 }
               }
             }
           }
-        }
 
-        // Fetch actual warehouse stock for all required products in 1 query
-        const requiredProductIds = Object.keys(requiredStock).map(Number);
-        if (requiredProductIds.length > 0) {
-          const warehouseStocks = await tx.warehouseStock.findMany({
-            where: { warehouseId: warehouse.id, productId: { in: requiredProductIds } },
-            select: { productId: true, quantity: true }
-          });
-          const wsMap = new Map(warehouseStocks.map(ws => [ws.productId, ws.quantity]));
-
-          for (const reqProdId of requiredProductIds) {
-            const p = productMap.get(reqProdId);
-            const availableStock = wsMap.get(reqProdId) ?? 0;
-            if (p && p.trackStock && availableStock < requiredStock[reqProdId]) {
-              throw new Error(`Stok tidak mencukupi untuk bahan/produk: ${p.name}. Dibutuhkan: ${requiredStock[reqProdId]}, Tersedia: ${availableStock}`);
-            }
-          }
-        }
-      }
-
-      // 3. Prepare batched SaleItems, aggregated stock deductions, and batched StockTransactions
-      const saleItemsToCreate: any[] = [];
-      const aggregatedDeductions = new Map<number, number>();
-      const stockTransactionsToCreate: any[] = [];
-      const now = new Date();
-
-      const addDeduction = (targetProductId: number, qty: number, ref: string) => {
-        if (!qty || qty <= 0) return;
-        aggregatedDeductions.set(targetProductId, (aggregatedDeductions.get(targetProductId) || 0) + qty);
-        stockTransactionsToCreate.push({
-          productId: targetProductId,
-          warehouseId: warehouse.id,
-          type: 'OUT',
-          quantity: qty,
-          reference: ref,
-          date: now
-        });
-      };
-
-      for (const item of items) {
-        const productId = Number(item.productId);
-        const quantity = Number(item.quantity);
-        const price = Number(item.price);
-        const originalPrice = Number(item.originalPrice || item.price);
-
-        // Pre-process modifiers to include linked product info for accurate COGS calculation later
-        const finalModifiers: any = {};
-        if (item.modifiers) {
-          Object.entries(item.modifiers).forEach(([key, val]: [string, any]) => {
-            const finalVal = { ...val };
-            const optId = val ? (val.optionId ?? val.id) : null;
-            if (optId && optionMap[optId]) {
-              const opt = optionMap[optId];
-              if (opt.linkedProductId) {
-                finalVal.linkedProductId = opt.linkedProductId;
-                finalVal.linkedQuantity = opt.linkedQuantity;
-              }
-            }
-            finalModifiers[key] = finalVal;
-          });
-        }
-        const hasModifiers = Object.keys(finalModifiers).length > 0;
-
-        saleItemsToCreate.push({
-          saleId: sale.id,
-          productId: productId,
-          quantity: quantity,
-          price: price,
-          originalPrice: originalPrice,
-          total: price * quantity,
-          modifiers: hasModifiers ? finalModifiers : null
-        });
-
-        // --- OPTIMIZED STOCK LOGIC ---
-        const mainProduct = productMap.get(productId);
-        const isAutoDeduct = mainProduct?.isAutoDeduct || false;
-        const recipes = recipeMap[productId] || [];
-
-        // Mode Pabrikasi (isAutoDeduct = false): HANYA potong stok produk jadi.
-        // Mode Made-to-Order (isAutoDeduct = true): JANGAN potong stok produk jadi (KECUALI TIDAK ADA RESEP).
-        if (!isAutoDeduct || recipes.length === 0) {
-          addDeduction(productId, quantity, `POS ${invoiceNumber}`);
-        }
-
-        // --- MODIFIER STOCK DEDUCTION ---
-        if (item.modifiers) {
-          for (const val of Object.values(item.modifiers) as any[]) {
-            const optId = val ? (val.optionId ?? val.id) : null;
-            if (optId && optionMap[optId]) {
-              const opt = optionMap[optId];
-              if (opt.linkedProductId) {
-                const modQty = quantity * (opt.linkedQuantity || 1);
-                const deductions = getRecursiveDeductionsSync(Number(opt.linkedProductId), modQty);
-                for (const ded of deductions) {
-                  addDeduction(ded.id, ded.qty, `POS Add-on ${invoiceNumber}`);
-                }
+          // If it has a recipe AND is Made-to-Order, decrement the MATERIALS
+          if (isAutoDeduct && recipes.length > 0) {
+            for (const recipe of recipes) {
+              const materialId = Number(recipe.materialId);
+              const materialQtyNeeded = (Number(recipe.quantity) / (Number(recipe.recipeYield) || 1)) * quantity;
+              const deductions = getRecursiveDeductionsSync(materialId, materialQtyNeeded, new Set([productId]));
+              for (const ded of deductions) {
+                addDeduction(ded.id, ded.qty, `POS ${invoiceNumber} (BOM Result of ${sale.invoiceNumber})`);
               }
             }
           }
         }
 
-        // If it has a recipe AND is Made-to-Order, decrement the MATERIALS
-        if (isAutoDeduct && recipes.length > 0) {
-          for (const recipe of recipes) {
-            const materialId = Number(recipe.materialId);
-            const materialQtyNeeded = (Number(recipe.quantity) / (Number(recipe.recipeYield) || 1)) * quantity;
-            const deductions = getRecursiveDeductionsSync(materialId, materialQtyNeeded, new Set([productId]));
-            for (const ded of deductions) {
-              addDeduction(ded.id, ded.qty, `POS ${invoiceNumber} (BOM Result of ${sale.invoiceNumber})`);
-            }
-          }
+        if (saleItemsToCreate.length > 0) {
+          await tx.saleItem.createMany({ data: saleItemsToCreate });
         }
-      }
 
-      if (saleItemsToCreate.length > 0) {
-        await tx.saleItem.createMany({ data: saleItemsToCreate });
-      }
-
-      // Apply aggregated stock updates sorted by productId ASC to prevent deadlocks and minimize row-level IO
-      const sortedDeductionIds = Array.from(aggregatedDeductions.keys()).sort((a, b) => a - b);
-      for (const dedProdId of sortedDeductionIds) {
-        const totalQty = aggregatedDeductions.get(dedProdId)!;
-        await tx.product.update({
-          where: { id: dedProdId },
-          data: { stock: { decrement: totalQty } }
-        });
-        await tx.warehouseStock.upsert({
-          where: { productId_warehouseId: { productId: dedProdId, warehouseId: warehouse.id } },
-          update: { quantity: { decrement: totalQty } },
-          create: { productId: dedProdId, warehouseId: warehouse.id, quantity: -totalQty }
-        });
-      }
-
-      if (stockTransactionsToCreate.length > 0) {
-        await tx.stockTransaction.createMany({ data: stockTransactionsToCreate });
-      }
-
-      // 4. Finance
-      if (finalAccountId) {
-        await tx.financialAccount.update({
-          where: { id: finalAccountId },
-          data: { balance: { increment: effectiveTotalAmount } }
-        });
-
-        let category = await tx.incomeCategory.findUnique({
-          where: { companyId_name: { companyId: tenantId, name: 'Penjualan POS' } }
-        });
-        if (!category) {
-          category = await tx.incomeCategory.create({
-            data: { companyId: tenantId, name: 'Penjualan POS' }
+        // Apply aggregated stock updates sorted by productId ASC to prevent deadlocks and minimize row-level IO
+        const sortedDeductionIds = Array.from(aggregatedDeductions.keys()).sort((a, b) => a - b);
+        for (const dedProdId of sortedDeductionIds) {
+          const totalQty = aggregatedDeductions.get(dedProdId)!;
+          await tx.product.update({
+            where: { id: dedProdId },
+            data: { stock: { decrement: totalQty } }
+          });
+          await tx.warehouseStock.upsert({
+            where: { productId_warehouseId: { productId: dedProdId, warehouseId: warehouse.id } },
+            update: { quantity: { decrement: totalQty } },
+            create: { productId: dedProdId, warehouseId: warehouse.id, quantity: -totalQty }
           });
         }
 
-        await tx.income.create({
-          data: {
-            companyId: tenantId,
-            branchId: user?.branchId || null,
-            accountId: finalAccountId,
-            categoryId: category.id,
-            amount: effectiveTotalAmount,
-            receivedFrom: `Pelanggan POS (${saleType})`,
-            description: `POS #${invoiceNumber} (${saleType})`
-          }
-        });
-      }
+        if (stockTransactionsToCreate.length > 0) {
+          await tx.stockTransaction.createMany({ data: stockTransactionsToCreate });
+        }
 
-      return sale;
-    }, { timeout: 120000 });
+        // 4. Finance
+        if (finalAccountId) {
+          await tx.financialAccount.update({
+            where: { id: finalAccountId },
+            data: { balance: { increment: effectiveTotalAmount } }
+          });
+
+          let category = await tx.incomeCategory.findUnique({
+            where: { companyId_name: { companyId: tenantId, name: 'Penjualan POS' } }
+          });
+          if (!category) {
+            category = await tx.incomeCategory.create({
+              data: { companyId: tenantId, name: 'Penjualan POS' }
+            });
+          }
+
+          await tx.income.create({
+            data: {
+              companyId: tenantId,
+              branchId: user?.branchId || null,
+              accountId: finalAccountId,
+              categoryId: category.id,
+              amount: effectiveTotalAmount,
+              receivedFrom: `Pelanggan POS (${saleType})`,
+              description: `POS #${invoiceNumber} (${saleType})`
+            }
+          });
+        }
+
+        return sale;
+      }, { timeout: 120000 });
       return { sale: saleTxResult, wasDeduplicated };
     })();
 
@@ -24215,7 +25970,7 @@ app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Respon
             console.warn(`[POS CHECKOUT P2002 RECOVERY] Returning already-committed sale #${existing.id} (${existing.invoiceNumber}) for tenant ${recoveryTenantId}`);
             return res.json(existing);
           }
-        } catch (_) {}
+        } catch (_) { }
       }
     }
     console.error("CHECKOUT ERROR:", error);
