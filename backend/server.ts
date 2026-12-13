@@ -35,14 +35,20 @@ try {
 }
 
 import cors from 'cors';
-import { PrismaClient, Role, AssignmentStatus } from '@prisma/client';
+import compression from 'compression';
+import { Role, AssignmentStatus } from '@prisma/client';
+import prisma from './src/lib/prisma';
 import type { Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import multer from 'multer';
 import fs from 'fs';
 import sharp from 'sharp';
-import { uploadToSupabase } from './supabase_storage';
+
+// Disable libvips native memory cache to prevent unbounded C++ RAM retention in containers
+sharp.cache(false);
+sharp.concurrency(1);
+import { uploadToSupabase, migrateBase64CompanyLogos } from './supabase_storage';
 import { spawn } from 'child_process';
 import zlib from 'zlib';
 import { initCleanupCron, runCleanup } from './cron_jobs';
@@ -135,32 +141,7 @@ io.on('connection', (socket) => {
   });
 });
 
-const prisma = new PrismaClient({
-  log: ['error'],
-});
-
-// --- PREPARED STATEMENT ERROR AUTO-RECOVERY ---
-// Supabase PgBouncer (port 6543) reuses connections, causing "prepared statement already exists/does not exist" errors.
-// This middleware catches those errors, deallocates all statements on that connection, and retries the query once.
-(prisma as any).$use(async (params: any, next: any) => {
-  try {
-    return await next(params);
-  } catch (e: any) {
-    const code = e?.meta?.code || e?.code;
-    const isPreparedStmtError =
-      code === '42P05' || code === '26000' ||
-      (e?.message && (e.message.includes('prepared statement') &&
-        (e.message.includes('already exists') || e.message.includes('does not exist'))));
-    if (isPreparedStmtError) {
-      console.warn('[DB] Prepared statement conflict detected. Running DEALLOCATE ALL and retrying...');
-      try {
-        await prisma.$executeRawUnsafe('DEALLOCATE ALL');
-      } catch (_) { /* ignore DEALLOCATE errors */ }
-      return await next(params);
-    }
-    throw e;
-  }
-});
+// Shared PrismaClient singleton (with PgBouncer prepared-statement recovery) is imported from ./src/lib/prisma
 
 // --- AUTO-MIGRATION: Ensure critical columns exist on every startup ---
 const runAutoMigration = async () => {
@@ -356,18 +337,34 @@ app.use(cors({
   methods: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'x-tenant-id']
 }));
+app.use(compression({
+  threshold: 1024,
+  filter: (req, res) => {
+    if (
+      req.path === '/api/kitchen/stream' ||
+      req.headers.accept?.includes('text/event-stream') ||
+      String(res.getHeader('Content-Type') || '').includes('text/event-stream')
+    ) {
+      return false;
+    }
+    return compression.filter(req, res);
+  }
+}));
 app.use(express.json());
 
 // Logger middleware to see incoming requests
+const isProdRuntime = process.env.NODE_ENV === 'production' || Boolean(process.env.RAILWAY_ENVIRONMENT);
 app.use((req, res, next) => {
-  res.on('finish', () => {
-    try {
-      const logStr = `[${new Date().toISOString()}] ${req.method} ${req.url} -> ${res.statusCode}\n`;
-      fs.appendFileSync(path.join(__dirname, 'requests.log'), logStr);
-    } catch (e) {
-      // Ignore write errors
-    }
-  });
+  if (!isProdRuntime) {
+    res.on('finish', () => {
+      try {
+        const logStr = `[${new Date().toISOString()}] ${req.method} ${req.url} -> ${res.statusCode}\n`;
+        fs.appendFileSync(path.join(__dirname, 'requests.log'), logStr);
+      } catch (e) {
+        // Ignore write errors
+      }
+    });
+  }
   console.log(`[${new Date().toISOString()}] ${req.method} ${req.url}`);
   next();
 });
@@ -5282,25 +5279,31 @@ app.patch('/api/companies/my/logo', tenantMiddleware, uploadLogo.single('logo'),
       return res.status(400).json({ error: 'Tidak ada file yang diupload' });
     }
 
-    // 1. Baca file dan ubah ke Base64 (Data URI)
-    const mimeType = req.file.mimetype;
-    const base64Image = fs.readFileSync(req.file.path, { encoding: 'base64' });
-    const logoUrl = `data:${mimeType};base64,${base64Image}`;
+    // 1. Upload ke Supabase Storage agar logo tersimpan sebagai URL ringan (bukan Base64 besar di DB)
+    const fullLocalPath = req.file.path;
+    const logoUrl = await uploadToSupabase(fullLocalPath, 'logos', req.file.mimetype);
 
-    console.log(`[LOGO UPLOAD] File converted to Base64, length: ${logoUrl.length}`);
+    if (isProdRuntime && !logoUrl.startsWith('http://') && !logoUrl.startsWith('https://')) {
+      cleanupLocalFile(fullLocalPath);
+      return res.status(500).json({ error: 'Gagal mengupload logo ke Cloud Storage. Silakan coba lagi.' });
+    }
+
+    console.log(`[LOGO UPLOAD] Logo saved to storage: ${logoUrl}`);
 
     // 2. Update URL di Database
-    const updatedCompany = await prisma.company.update({
+    await prisma.company.update({
       where: { id: tenantId },
       data: { logoUrl }
     });
 
-    // 3. Cleanup local file karena sudah masuk database
-    cleanupLocalFile(req.file.path);
+    // 3. Cleanup local file hanya jika berhasil terupload ke Cloud Storage (URL http/https)
+    if (logoUrl.startsWith('http://') || logoUrl.startsWith('https://')) {
+      cleanupLocalFile(fullLocalPath);
+    }
 
     res.json({
       success: true,
-      message: 'Logo berhasil diperbarui dan disimpan di database',
+      message: 'Logo berhasil diperbarui',
       logoUrl: logoUrl
     });
   } catch (error: any) {
@@ -18833,10 +18836,11 @@ app.get('/api/inventory/products', tenantMiddleware, async (req: Request, res: R
 
     const queryCompanyId = companyId ? Number(companyId) : tenantId;
 
-    // DIAGNOSTIC LOGGING
-    const fs = require('fs');
-    const logMsg = `[${new Date().toISOString()}] GET /api/inventory/products | tenantId: ${tenantId} | role: ${userRole} | branch: ${branchId} | warehouse: ${warehouseId} | queryCompanyId: ${queryCompanyId}\n`;
-    fs.appendFileSync('debug_error.txt', logMsg);
+    // DIAGNOSTIC LOGGING (dev only — avoid unbounded container page-cache log growth in production)
+    if (!isProdRuntime) {
+      const logMsg = `[${new Date().toISOString()}] GET /api/inventory/products | tenantId: ${tenantId} | role: ${userRole} | branch: ${branchId} | warehouse: ${warehouseId} | queryCompanyId: ${queryCompanyId}\n`;
+      fs.appendFileSync('debug_error.txt', logMsg);
+    }
 
     const products = await prisma.product.findMany({
       where: { companyId: queryCompanyId },
@@ -18899,8 +18903,10 @@ app.get('/api/inventory/products', tenantMiddleware, async (req: Request, res: R
       return { ...p, stock: displayStock, originalTotalStock: p.stock, recipeCogs };
     });
 
-    // LOG RESULT COUNT
-    fs.appendFileSync('debug_error.txt', `[${new Date().toISOString()}] Result Count: ${productsWithFilteredStock.length}\n`);
+    // LOG RESULT COUNT (dev only)
+    if (!isProdRuntime) {
+      fs.appendFileSync('debug_error.txt', `[${new Date().toISOString()}] Result Count: ${productsWithFilteredStock.length}\n`);
+    }
 
     res.json(productsWithFilteredStock);
   } catch (error: any) {
@@ -28437,6 +28443,10 @@ runAutoMigration().then(() => {
     console.log(`✅ Backend SaaS aivola berjalan di http://localhost:${PORT}`);
     console.log(`⚠️  Peringatan: Pastikan PostgreSQL database berjalan dan URLnya sudah diset di file .env (DATABASE_URL)`);
     initCleanupCron(); // Start the background cleanup job
+    // Non-blocking one-time migration of legacy base64 company logos to Supabase Storage
+    setTimeout(() => {
+      migrateBase64CompanyLogos(prisma).catch(() => {});
+    }, 5000);
   });
 });
 // Trigger reload

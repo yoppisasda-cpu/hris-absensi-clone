@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "tsx watch server.ts",
     "build": "npx prisma generate && tsc",
-    "start": "npx prisma migrate deploy || true && node dist/server.js",
+    "start": "npx prisma migrate deploy || true && node --max-old-space-size=512 dist/server.js",
     "serve": "tsx server.ts"
   },
   "keywords": [],
@@ -23,6 +23,7 @@
     "@supabase/supabase-js": "^2.98.0",
     "axios": "^1.13.6",
     "bcryptjs": "^3.0.3",
+    "compression": "^1.8.2",
     "cors": "^2.8.6",
     "dotenv": "^17.3.1",
     "exceljs": "^4.4.0",
@@ -39,6 +40,7 @@
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
+    "@types/compression": "^1.8.1",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",

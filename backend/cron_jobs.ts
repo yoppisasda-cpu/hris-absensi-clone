@@ -1,8 +1,6 @@
 import cron from 'node-cron';
-import { PrismaClient } from '@prisma/client';
+import prisma from './src/lib/prisma';
 import { supabase } from './supabase_storage'; // Assuming supabase client is exported
-
-const prisma = new PrismaClient();
 
 /**
  * Cleanup Job: Runs daily at 02:00 AM

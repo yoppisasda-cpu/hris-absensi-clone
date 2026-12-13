@@ -1,11 +1,9 @@
 
 import { createWorker } from 'tesseract.js';
-import { PrismaClient } from '@prisma/client';
+import prisma from './src/lib/prisma';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-
-const prisma = new PrismaClient();
 
 export interface OCRResult {
     amount: number | null;

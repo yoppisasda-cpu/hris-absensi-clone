@@ -1,8 +1,6 @@
 
-import { PrismaClient } from '@prisma/client';
+import prisma from './src/lib/prisma';
 import { AIService } from './src/services/ai.service';
-
-const prisma = new PrismaClient();
 
 export interface PredictiveResult {
     forecast: {

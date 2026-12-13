@@ -1,7 +1,5 @@
-import { PrismaClient } from "@prisma/client";
+import prisma from "../lib/prisma";
 import { AIService } from "./ai.service";
-
-const prisma = new PrismaClient();
 
 export class ProspectingService {
   static async getCompetitors(companyId: number) {

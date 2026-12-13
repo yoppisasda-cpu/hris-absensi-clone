@@ -7,6 +7,9 @@ import { GoogleGenerativeAI } from "@google/generative-ai";
 import sharp from 'sharp';
 import dotenv from 'dotenv';
 
+sharp.cache(false);
+sharp.concurrency(1);
+
 dotenv.config();
 
 export interface FaceResult {

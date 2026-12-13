@@ -1,10 +1,9 @@
 import { Request, Response } from 'express';
-import { PrismaClient, ProspectStatus } from '@prisma/client';
+import { ProspectStatus } from '@prisma/client';
+import prisma from '../lib/prisma';
 import { GoogleMapsService } from '../services/google_maps.service';
 import { sendWhatsAppMessage } from '../../whatsappAPI';
 import { GoogleGenerativeAI } from '@google/generative-ai';
-
-const prisma = new PrismaClient();
 
 export const ProspectController = {
   // Save a new prospect from Google Maps scan
