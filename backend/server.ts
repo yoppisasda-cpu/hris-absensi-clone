@@ -22895,6 +22895,7 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
           si."productId",
           si."saleId",
           si.price,
+          si.total as "rawTotal",
           GREATEST(0, si.quantity - COALESCE(sri."returnedQty", 0)) as quantity,
           GREATEST(0, si.total - COALESCE(sri."returnedTotal", 0)) as total,
           p.name as "productName", 
@@ -23836,17 +23837,57 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
       { header: 'Tanggal', key: 'date', width: 15 },
       { header: 'Waktu', key: 'time', width: 12 },
       { header: 'No. Invoice', key: 'invoiceNumber', width: 25 },
+      { header: 'Nama Pelanggan', key: 'customerName', width: 25 },
       { header: 'SKU', key: 'sku', width: 15 },
       { header: 'Nama Produk', key: 'name', width: 30 },
       { header: 'Kategori', key: 'category', width: 20 },
       { header: 'Jumlah', key: 'quantity', width: 12 },
       { header: 'Harga Satuan', key: 'price', width: 15 },
-      { header: 'Total', key: 'total', width: 20 }
+      { header: 'Harga Setelah Diskon', key: 'priceAfterDiscount', width: 22 },
+      { header: 'Total', key: 'total', width: 20 },
+      { header: 'Total Setelah Diskon', key: 'totalAfterDiscount', width: 22 }
     ];
     worksheet3.getRow(1).font = { bold: true };
     worksheet3.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0E0E0' } };
 
-    saleItems.forEach(item => {
+    // Precompute per-sale lookup & bill-level discount allocation for accurate discounted item prices
+    const saleById = new Map<number, any>(sales.map(s => [Number(s.id), s]));
+    const saleRawSubtotalMap = new Map<number, number>();
+    const saleNetSubtotalMap = new Map<number, number>();
+    const saleLastPositiveIdxMap = new Map<number, number>();
+
+    saleItems.forEach((item, idx) => {
+      const sid = Number(item.saleId);
+      const rawTot = Number(item.rawTotal ?? item.total) || 0;
+      const netTot = Number(item.total) || 0;
+      saleRawSubtotalMap.set(sid, (saleRawSubtotalMap.get(sid) || 0) + rawTot);
+      saleNetSubtotalMap.set(sid, (saleNetSubtotalMap.get(sid) || 0) + netTot);
+      if (netTot > 0) {
+        saleLastPositiveIdxMap.set(sid, idx);
+      }
+    });
+
+    const saleEffectiveDiscountMap = new Map<number, number>();
+    for (const [sid, rawBillSubtotal] of saleRawSubtotalMap.entries()) {
+      const sale = saleById.get(sid);
+      if (!sale || rawBillSubtotal <= 0) {
+        saleEffectiveDiscountMap.set(sid, 0);
+        continue;
+      }
+      // Compute actual net bill discount directly from paid bill total excluding tax & service fee
+      // (covers voucher, member, points, manual cashier discounts, and avoids legacy double-logged discount fields)
+      const rawDiscount =
+        rawBillSubtotal -
+        (Number(sale.totalAmount) || 0) +
+        (Number(sale.taxAmount) || 0) +
+        (Number(sale.serviceFee) || 0);
+      const effectiveDiscount = rawDiscount > 1 ? Math.min(rawBillSubtotal, rawDiscount) : 0;
+      saleEffectiveDiscountMap.set(sid, effectiveDiscount);
+    }
+
+    const saleAllocatedDiscountMap = new Map<number, number>();
+
+    saleItems.forEach((item, idx) => {
       let modText = '';
       if (item.modifiers) {
         try {
@@ -23856,6 +23897,42 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
         } catch (e) { }
       }
 
+      const sid = Number(item.saleId);
+      const sale = saleById.get(sid);
+      const customerName = sale?.customerName || 'Umum';
+      const itemQty = Number(item.quantity) || 0;
+      const itemPrice = Number(item.price) || 0;
+      const itemTotal = Number(item.total) || 0;
+
+      const rawBillSubtotal = saleRawSubtotalMap.get(sid) || 0;
+      const netBillSubtotal = saleNetSubtotalMap.get(sid) || 0;
+      const effectiveSaleDiscount = saleEffectiveDiscountMap.get(sid) || 0;
+
+      let totalAfterDiscount = itemTotal;
+      let priceAfterDiscount = itemPrice;
+
+      if (effectiveSaleDiscount > 0 && rawBillSubtotal > 0) {
+        const discountRatio = effectiveSaleDiscount / rawBillSubtotal;
+        if (itemTotal > 0) {
+          const hasNoReturn = Math.abs(netBillSubtotal - rawBillSubtotal) < 0.01;
+          const allocatedSoFar = saleAllocatedDiscountMap.get(sid) || 0;
+          let itemDiscount: number;
+          if (hasNoReturn && saleLastPositiveIdxMap.get(sid) === idx) {
+            itemDiscount = Math.max(0, Math.min(itemTotal, Math.round(effectiveSaleDiscount - allocatedSoFar)));
+          } else {
+            itemDiscount = Math.min(itemTotal, Math.round(itemTotal * discountRatio));
+          }
+          saleAllocatedDiscountMap.set(sid, allocatedSoFar + itemDiscount);
+          totalAfterDiscount = Math.max(0, itemTotal - itemDiscount);
+          priceAfterDiscount = itemQty > 0
+            ? Math.round(totalAfterDiscount / itemQty)
+            : Math.round(itemPrice * (1 - discountRatio));
+        } else {
+          totalAfterDiscount = 0;
+          priceAfterDiscount = Math.round(itemPrice * (1 - discountRatio));
+        }
+      }
+
       const itemDateObj = new Date(item.date);
       const itemTimeStr = itemDateObj.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 
@@ -23863,16 +23940,21 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
         date: itemDateObj.toLocaleDateString('id-ID'),
         time: itemTimeStr,
         invoiceNumber: item.invoiceNumber,
+        customerName,
         sku: item.productSku || '-',
         name: item.productName ? (modText ? `${item.productName} (${modText})` : item.productName) : 'Produk Tidak Diketahui',
         category: item.categoryName || 'Uncategorized',
-        quantity: item.quantity || 0,
-        price: item.price || 0,
-        total: item.total || 0
+        quantity: itemQty,
+        price: itemPrice,
+        priceAfterDiscount,
+        total: itemTotal,
+        totalAfterDiscount
       });
       row.getCell('quantity').numFmt = '#,##0';
       row.getCell('price').numFmt = '#,##0';
+      row.getCell('priceAfterDiscount').numFmt = '#,##0';
       row.getCell('total').numFmt = '#,##0';
+      row.getCell('totalAfterDiscount').numFmt = '#,##0';
     });
 
     // 6. Set Response Headers
