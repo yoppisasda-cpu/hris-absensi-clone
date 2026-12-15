@@ -22805,17 +22805,26 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
       }
     }
 
-    // Date Filter (Timezone-aware WIB +07:00)
+    // Date Filter (Timezone-aware WIB +07:00 — identical to buildPosWhereClause)
+    const exportQueryParams: any[] = [];
     if (startDate) {
       const sDate = (startDate as string).split('T')[0];
-      whereConditions.push(`s."date" >= '${sDate} 00:00:00+07:00'`);
+      const startDt = new Date(`${sDate}T00:00:00+07:00`);
+      if (!isNaN(startDt.getTime())) {
+        exportQueryParams.push(startDt);
+        whereConditions.push(`s."date" >= $${exportQueryParams.length}`);
+      }
     }
     if (endDate) {
       const eDate = (endDate as string).split('T')[0];
       const [y, m, d] = eDate.split('-').map(Number);
       const nextD = new Date(Date.UTC(y, m - 1, d + 1));
       const nextDayStr = nextD.toISOString().split('T')[0];
-      whereConditions.push(`s."date" < '${nextDayStr} 00:00:00+07:00'`);
+      const endDt = new Date(`${nextDayStr}T00:00:00+07:00`);
+      if (!isNaN(endDt.getTime())) {
+        exportQueryParams.push(endDt);
+        whereConditions.push(`s."date" < $${exportQueryParams.length}`);
+      }
     }
 
     // Payment Filter (Strictly: TUNAI, QRIS, EDC, TRANSFER)
@@ -22883,7 +22892,7 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
       ) sr ON sr."saleId" = s.id
       ${whereClause}
       ORDER BY s."date" DESC
-    `);
+    `, ...exportQueryParams);
 
     // 3. Fetch Sale Items for these transactions
     let saleItems: any[] = [];
@@ -23789,10 +23798,10 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
       }
 
       const dateObj = new Date(sale.createdAt || sale.date);
-      const timeStr = dateObj.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+      const timeStr = dateObj.toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 
       const row = worksheet1.addRow({
-        date: new Date(sale.date).toLocaleDateString('id-ID'),
+        date: new Date(sale.date).toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta' }),
         time: timeStr,
         invoiceNumber: sale.invoiceNumber,
         branchName: sale.branchName || 'Kantor Pusat',
@@ -23934,10 +23943,10 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
       }
 
       const itemDateObj = new Date(item.date);
-      const itemTimeStr = itemDateObj.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+      const itemTimeStr = itemDateObj.toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 
       const row = worksheet3.addRow({
-        date: itemDateObj.toLocaleDateString('id-ID'),
+        date: itemDateObj.toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta' }),
         time: itemTimeStr,
         invoiceNumber: item.invoiceNumber,
         customerName,
