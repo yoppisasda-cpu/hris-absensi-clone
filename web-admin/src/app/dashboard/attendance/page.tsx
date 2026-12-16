@@ -28,9 +28,15 @@ interface Attendance {
     fraudScore: number | null;
     isSuspicious: boolean;
     deviceId: string | null;
-    status: 'PRESENT' | 'LATE' | 'ABSENT';
+    status: 'PRESENT' | 'LATE' | 'ABSENT' | 'LEAVE' | 'SICK';
     lateMinutes: number | null;
     earlyCheckOutMinutes: number | null;
+    isLeave?: boolean;
+    leaveRequestId?: number;
+    leaveStartDate?: string;
+    leaveEndDate?: string;
+    leaveType?: string;
+    leaveReason?: string;
 }
 
 export default function AttendancePage() {
@@ -42,6 +48,7 @@ export default function AttendancePage() {
     const [selectedDate, setSelectedDate] = useState<string>(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date()));
     const [exportMonth, setExportMonth] = useState<string>(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date()).substring(0, 7));
     const [isExportingMonth, setIsExportingMonth] = useState(false);
+    const [isExportingDaily, setIsExportingDaily] = useState(false);
 
     // Manual / Edit Attendance Modal State
     const [employees, setEmployees] = useState<{ id: number; name: string; email: string }[]>([]);
@@ -51,9 +58,11 @@ export default function AttendancePage() {
     const [manualForm, setManualForm] = useState({
         userId: '',
         date: '',
+        endDate: '',
         clockInTime: '08:00',
         clockOutTime: '17:00',
-        status: 'PRESENT' as 'PRESENT' | 'LATE'
+        status: 'PRESENT' as 'PRESENT' | 'LATE' | 'ABSENT' | 'SICK' | 'LEAVE',
+        reason: ''
     });
 
     const getJakartaDateStr = (iso: string) =>
@@ -89,21 +98,27 @@ export default function AttendancePage() {
         setManualForm({
             userId: '',
             date: selectedDate,
+            endDate: selectedDate,
             clockInTime: '08:00',
             clockOutTime: '17:00',
-            status: 'PRESENT'
+            status: 'PRESENT',
+            reason: ''
         });
         setIsManualModalOpen(true);
     };
 
     const openEditModal = (att: Attendance) => {
+        if (att.isLeave || att.status === 'LEAVE' || att.status === 'SICK') return;
+        const attDate = getJakartaDateStr(att.clockIn);
         setEditingAttendance(att);
         setManualForm({
             userId: String(att.userId),
-            date: getJakartaDateStr(att.clockIn),
-            clockInTime: getJakartaTimeStr(att.clockIn),
-            clockOutTime: att.clockOut ? getJakartaTimeStr(att.clockOut) : '',
-            status: att.status === 'LATE' ? 'LATE' : 'PRESENT'
+            date: attDate,
+            endDate: attDate,
+            clockInTime: att.status === 'ABSENT' ? '08:00' : getJakartaTimeStr(att.clockIn),
+            clockOutTime: att.status === 'ABSENT' ? '' : (att.clockOut ? getJakartaTimeStr(att.clockOut) : ''),
+            status: att.status === 'ABSENT' ? 'ABSENT' : (att.status === 'LATE' ? 'LATE' : 'PRESENT'),
+            reason: ''
         });
         setIsManualModalOpen(true);
     };
@@ -113,22 +128,35 @@ export default function AttendancePage() {
         setIsSubmittingManual(true);
         try {
             if (editingAttendance) {
+                const isAbsent = manualForm.status === 'ABSENT';
                 await api.put(`/attendance/${editingAttendance.id}`, {
                     date: manualForm.date,
-                    clockInTime: manualForm.clockInTime,
-                    clockOutTime: manualForm.clockOutTime || null,
+                    clockInTime: isAbsent ? null : manualForm.clockInTime,
+                    clockOutTime: isAbsent ? null : (manualForm.clockOutTime || null),
                     status: manualForm.status
                 });
                 alert('Data absensi berhasil diperbarui!');
             } else {
+                const isLeaveType = manualForm.status === 'SICK' || manualForm.status === 'LEAVE';
+                const isAbsent = manualForm.status === 'ABSENT';
                 await api.post('/attendance/manual', {
                     userId: Number(manualForm.userId),
                     date: manualForm.date,
-                    clockInTime: manualForm.clockInTime,
-                    clockOutTime: manualForm.clockOutTime || null,
-                    status: manualForm.status
+                    endDate: isLeaveType ? (manualForm.endDate || manualForm.date) : undefined,
+                    clockInTime: (isLeaveType || isAbsent) ? null : manualForm.clockInTime,
+                    clockOutTime: (isLeaveType || isAbsent) ? null : (manualForm.clockOutTime || null),
+                    status: manualForm.status,
+                    reason: isLeaveType ? manualForm.reason : undefined
                 });
-                alert('Absensi manual berhasil disimpan!');
+                alert(
+                    manualForm.status === 'SICK'
+                        ? 'Data Sakit berhasil disimpan & disetujui!'
+                        : manualForm.status === 'LEAVE'
+                            ? 'Data Cuti berhasil disimpan & disetujui!'
+                            : manualForm.status === 'ABSENT'
+                                ? 'Data Alpa / Tidak Hadir berhasil disimpan!'
+                                : 'Absensi manual berhasil disimpan!'
+                );
             }
             setIsManualModalOpen(false);
             setEditingAttendance(null);
@@ -145,7 +173,27 @@ export default function AttendancePage() {
     };
 
     const handleDeleteAttendance = async (att: Attendance) => {
-        if (!confirm(`Hapus data absensi ${att.user.name} pada ${formatDate(att.clockIn)}?`)) return;
+        const isLeaveRow = Boolean(att.isLeave || att.status === 'LEAVE' || att.status === 'SICK');
+        if (isLeaveRow) {
+            if (!att.leaveRequestId) {
+                alert('ID data cuti/sakit tidak ditemukan.');
+                return;
+            }
+            const label = (att.leaveType === 'SICK' || att.status === 'SICK') ? 'Sakit' : 'Cuti';
+            const rangeInfo = att.leaveStartDate && att.leaveEndDate && att.leaveStartDate !== att.leaveEndDate
+                ? ` (${att.leaveStartDate} s/d ${att.leaveEndDate})`
+                : ` pada ${formatDate(att.clockIn)}`;
+            if (!confirm(`Hapus data ${label} ${att.user?.name || '-'}${rangeInfo}?`)) return;
+            try {
+                await api.delete(`/leaves/${att.leaveRequestId}`);
+                fetchAttendances(selectedDate);
+            } catch (err: any) {
+                alert(err.response?.data?.error || 'Gagal menghapus data cuti/sakit.');
+            }
+            return;
+        }
+
+        if (!confirm(`Hapus data absensi ${att.user?.name || '-'} pada ${formatDate(att.clockIn)}?`)) return;
         try {
             await api.delete(`/attendance/${att.id}`);
             fetchAttendances(selectedDate);
@@ -157,7 +205,7 @@ export default function AttendancePage() {
     const fetchAttendances = async (date: string) => {
         try {
             setIsLoading(true);
-            const response = await api.get(`/attendance?date=${date}`);
+            const response = await api.get(`/attendance?date=${date}&includeLeaves=true`);
             setAttendances(response.data);
         } catch (err) {
             setError('Gagal mengambil data absensi.');
@@ -171,126 +219,114 @@ export default function AttendancePage() {
         fetchAttendances(selectedDate);
     }, [selectedDate]);
 
-    const handleExportExcel = () => {
-        if (attendances.length === 0) return;
+    const mapAttendanceToExcelRow = (att: Attendance) => {
+        const isLeave = Boolean(att.isLeave || att.status === 'LEAVE' || att.status === 'SICK');
+        const isAbsent = att.status === 'ABSENT';
+        const noClock = isLeave || isAbsent;
+        const statusLabel = isLeave
+            ? (att.leaveType === 'SICK' || att.status === 'SICK' ? 'Sakit' : 'Cuti Tahunan')
+            : (att.status === 'LATE' ? 'Terlambat' : (isAbsent ? 'Tidak Hadir' : 'Hadir'));
 
-        // Prepare data for Excel
-        const exportData = attendances.map(att => ({
-            'Nama Karyawan': att.user.name,
-            'Email': att.user.email,
-            'Tanggal': new Date(att.clockIn).toLocaleDateString('id-ID'),
-            'Jam Masuk': new Date(att.clockIn).toLocaleTimeString('id-ID'),
-            'Jam Keluar': att.clockOut ? new Date(att.clockOut).toLocaleTimeString('id-ID') : '-',
-            'Mood': att.mood || '-',
-            'Status Presensi': att.status === 'LATE' ? 'Terlambat' : 'Hadir',
-            'Menit Terlambat': att.lateMinutes || 0,
-            'Menit Pulang Cepat': att.earlyCheckOutMinutes || 0,
-            'Kecocokan Wajah (%)': att.faceSimilarityScore ? (att.faceSimilarityScore * 100).toFixed(0) + '%' : '-',
-            'ID Perangkat': att.deviceId || '-',
-            'Fraud Score': att.fraudScore || 0,
-            'Suspicious': att.isSuspicious ? 'YES' : 'NO',
-            'In Lat': att.lat || '-',
-            'In Lng': att.lng || '-',
-            'Out Lat': att.clockOutLat || '-',
-            'Out Lng': att.clockOutLng || '-'
-        }));
+        return {
+            'Nama Karyawan': att.user?.name || '-',
+            'Email': att.user?.email || '-',
+            'Tanggal': new Date(att.clockIn).toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta' }),
+            'Jam Masuk': noClock ? '-' : new Date(att.clockIn).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta' }),
+            'Jam Keluar': (noClock || !att.clockOut) ? '-' : new Date(att.clockOut).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta' }),
+            'Mood': noClock ? '-' : (att.mood || '-'),
+            'Status Presensi': statusLabel,
+            'Keterangan': isLeave ? (att.leaveReason || '-') : (isAbsent ? 'Alpa (Input Manual HR)' : '-'),
+            'Menit Terlambat': noClock ? 0 : (att.lateMinutes || 0),
+            'Menit Pulang Cepat': noClock ? 0 : (att.earlyCheckOutMinutes || 0),
+            'Kecocokan Wajah (%)': (!noClock && att.faceSimilarityScore) ? (att.faceSimilarityScore * 100).toFixed(0) + '%' : '-',
+            'ID Perangkat': isLeave ? '-' : (att.deviceId || '-'),
+            'Fraud Score': noClock ? 0 : (att.fraudScore || 0),
+            'Suspicious': noClock ? 'NO' : (att.isSuspicious ? 'YES' : 'NO'),
+            'In Lat': noClock ? '-' : (att.lat || '-'),
+            'In Lng': noClock ? '-' : (att.lng || '-'),
+            'Out Lat': noClock ? '-' : (att.clockOutLat || '-'),
+            'Out Lng': noClock ? '-' : (att.clockOutLng || '-')
+        };
+    };
 
-        const worksheet = XLSX.utils.json_to_sheet(exportData);
-        
-        // Atur lebar kolom agar rapi
-        const wscols = [
-            { wch: 25 }, // Nama Karyawan
-            { wch: 25 }, // Email
-            { wch: 12 }, // Tanggal
-            { wch: 12 }, // Jam Masuk
-            { wch: 12 }, // Jam Keluar
-            { wch: 10 }, // Mood
-            { wch: 15 }, // Status Presensi
-            { wch: 15 }, // Menit Terlambat
-            { wch: 18 }, // Menit Pulang Cepat
-            { wch: 20 }, // Kecocokan Wajah
-            { wch: 15 }, // ID Perangkat
-            { wch: 12 }, // Fraud Score
-            { wch: 12 }, // Suspicious
-            { wch: 15 }, // In Lat
-            { wch: 15 }, // In Lng
-            { wch: 15 }, // Out Lat
-            { wch: 15 }  // Out Lng
-        ];
-        worksheet['!cols'] = wscols;
+    const attendanceExcelColWidths = [
+        { wch: 25 }, // Nama Karyawan
+        { wch: 25 }, // Email
+        { wch: 12 }, // Tanggal
+        { wch: 12 }, // Jam Masuk
+        { wch: 12 }, // Jam Keluar
+        { wch: 10 }, // Mood
+        { wch: 15 }, // Status Presensi
+        { wch: 28 }, // Keterangan
+        { wch: 15 }, // Menit Terlambat
+        { wch: 18 }, // Menit Pulang Cepat
+        { wch: 20 }, // Kecocokan Wajah
+        { wch: 15 }, // ID Perangkat
+        { wch: 12 }, // Fraud Score
+        { wch: 12 }, // Suspicious
+        { wch: 15 }, // In Lat
+        { wch: 15 }, // In Lng
+        { wch: 15 }, // Out Lat
+        { wch: 15 }  // Out Lng
+    ];
 
-        const workbook = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(workbook, worksheet, "Laporan Absensi");
+    const handleExportExcel = async () => {
+        if (isExportingDaily) return;
+        try {
+            setIsExportingDaily(true);
+            const response = await api.get(`/attendance?date=${selectedDate}&includeLeaves=true`);
+            const dailyData: Attendance[] = response.data || [];
+            if (dailyData.length === 0) {
+                alert('Tidak ada data absensi atau cuti pada tanggal ini.');
+                return;
+            }
 
-        // Generate filename with current date
-        const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
-        XLSX.writeFile(workbook, `Laporan_Absensi_${date}.xlsx`);
+            dailyData.sort((a, b) => {
+                const nameCmp = (a.user?.name || '').toLowerCase().localeCompare((b.user?.name || '').toLowerCase());
+                if (nameCmp !== 0) return nameCmp;
+                return new Date(a.clockIn).getTime() - new Date(b.clockIn).getTime();
+            });
+
+            const exportData = dailyData.map(mapAttendanceToExcelRow);
+            const worksheet = XLSX.utils.json_to_sheet(exportData);
+            worksheet['!cols'] = attendanceExcelColWidths;
+
+            const workbook = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(workbook, worksheet, "Laporan Absensi");
+
+            const fileDate = selectedDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
+            XLSX.writeFile(workbook, `Laporan_Absensi_${fileDate}.xlsx`);
+        } catch (err) {
+            console.error(err);
+            alert('Gagal mengekspor data harian.');
+        } finally {
+            setIsExportingDaily(false);
+        }
     };
 
     const handleExportMonthly = async () => {
-        if (!exportMonth) return;
+        if (!exportMonth || isExportingMonth) return;
         try {
             setIsExportingMonth(true);
-            const response = await api.get(`/attendance?month=${exportMonth}`);
-            const monthlyData: Attendance[] = response.data;
+            const response = await api.get(`/attendance?month=${exportMonth}&includeLeaves=true`);
+            const monthlyData: Attendance[] = response.data || [];
             
             if (monthlyData.length === 0) {
-                alert('Tidak ada data absensi di bulan ini.');
+                alert('Tidak ada data absensi atau cuti di bulan ini.');
                 return;
             }
 
             // Urutkan data berdasarkan: Nama Karyawan (A-Z), lalu Tanggal (Lama -> Baru)
             monthlyData.sort((a, b) => {
-                const nameA = a.user.name.toLowerCase();
-                const nameB = b.user.name.toLowerCase();
-                if (nameA < nameB) return -1;
-                if (nameA > nameB) return 1;
+                const nameCmp = (a.user?.name || '').toLowerCase().localeCompare((b.user?.name || '').toLowerCase());
+                if (nameCmp !== 0) return nameCmp;
                 return new Date(a.clockIn).getTime() - new Date(b.clockIn).getTime();
             });
 
-            const exportData = monthlyData.map(att => ({
-                'Nama Karyawan': att.user.name,
-                'Email': att.user.email,
-                'Tanggal': new Date(att.clockIn).toLocaleDateString('id-ID'),
-                'Jam Masuk': new Date(att.clockIn).toLocaleTimeString('id-ID'),
-                'Jam Keluar': att.clockOut ? new Date(att.clockOut).toLocaleTimeString('id-ID') : '-',
-                'Mood': att.mood || '-',
-                'Status Presensi': att.status === 'LATE' ? 'Terlambat' : 'Hadir',
-                'Menit Terlambat': att.lateMinutes || 0,
-                'Menit Pulang Cepat': att.earlyCheckOutMinutes || 0,
-                'Kecocokan Wajah (%)': att.faceSimilarityScore ? (att.faceSimilarityScore * 100).toFixed(0) + '%' : '-',
-                'ID Perangkat': att.deviceId || '-',
-                'Fraud Score': att.fraudScore || 0,
-                'Suspicious': att.isSuspicious ? 'YES' : 'NO',
-                'In Lat': att.lat || '-',
-                'In Lng': att.lng || '-',
-                'Out Lat': att.clockOutLat || '-',
-                'Out Lng': att.clockOutLng || '-'
-            }));
+            const exportData = monthlyData.map(mapAttendanceToExcelRow);
 
             const worksheet = XLSX.utils.json_to_sheet(exportData);
-
-            // Atur lebar kolom agar rapi
-            const wscols = [
-                { wch: 25 }, // Nama Karyawan
-                { wch: 25 }, // Email
-                { wch: 12 }, // Tanggal
-                { wch: 12 }, // Jam Masuk
-                { wch: 12 }, // Jam Keluar
-                { wch: 10 }, // Mood
-                { wch: 15 }, // Status Presensi
-                { wch: 15 }, // Menit Terlambat
-                { wch: 18 }, // Menit Pulang Cepat
-                { wch: 20 }, // Kecocokan Wajah
-                { wch: 15 }, // ID Perangkat
-                { wch: 12 }, // Fraud Score
-                { wch: 12 }, // Suspicious
-                { wch: 15 }, // In Lat
-                { wch: 15 }, // In Lng
-                { wch: 15 }, // Out Lat
-                { wch: 15 }  // Out Lng
-            ];
-            worksheet['!cols'] = wscols;
+            worksheet['!cols'] = attendanceExcelColWidths;
 
             const workbook = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(workbook, worksheet, `Absensi_${exportMonth}`);
@@ -306,6 +342,7 @@ export default function AttendancePage() {
 
     const formatDate = (dateStr: string) => {
         return new Date(dateStr).toLocaleDateString('id-ID', {
+            timeZone: 'Asia/Jakarta',
             weekday: 'long',
             year: 'numeric',
             month: 'long',
@@ -315,6 +352,7 @@ export default function AttendancePage() {
 
     const formatTime = (dateStr: string) => {
         return new Date(dateStr).toLocaleTimeString('id-ID', {
+            timeZone: 'Asia/Jakarta',
             hour: '2-digit',
             minute: '2-digit'
         });
@@ -428,10 +466,14 @@ export default function AttendancePage() {
 
                     <button
                         onClick={handleExportExcel}
-                        disabled={isLoading || attendances.length === 0}
+                        disabled={isLoading || isExportingDaily}
                         className="flex items-center justify-center gap-2 rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 transition disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                        <Download className="h-4 w-4" />
+                        {isExportingDaily ? (
+                            <div className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"></div>
+                        ) : (
+                            <Download className="h-4 w-4" />
+                        )}
                         Export ke Excel
                     </button>
                 </div>
@@ -468,8 +510,8 @@ export default function AttendancePage() {
                         <p className="text-xs font-bold uppercase tracking-widest opacity-70">{error}</p>
                     </div>
                 ) : attendances.filter(a =>
-                    a.user.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                    a.user.email.toLowerCase().includes(searchQuery.toLowerCase())
+                    (a.user?.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+                    (a.user?.email || '').toLowerCase().includes(searchQuery.toLowerCase())
                 ).length === 0 ? (
                     <div className="flex h-64 flex-col items-center justify-center p-6 text-center">
                         <Search className="h-12 w-12 text-slate-800 mb-4" />
@@ -496,14 +538,18 @@ export default function AttendancePage() {
                             </thead>
                             <tbody className="divide-y divide-slate-800 transition-all">
                                 {attendances.filter(a =>
-                                    a.user.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                                    a.user.email.toLowerCase().includes(searchQuery.toLowerCase())
-                                ).map((att) => (
+                                    (a.user?.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+                                    (a.user?.email || '').toLowerCase().includes(searchQuery.toLowerCase())
+                                ).map((att) => {
+                                    const isLeaveRow = Boolean(att.isLeave || att.status === 'LEAVE' || att.status === 'SICK');
+                                    const isAbsentRow = att.status === 'ABSENT';
+                                    const isSickRow = isLeaveRow && (att.leaveType === 'SICK' || att.status === 'SICK');
+                                    return (
                                     <tr key={att.id} className="hover:bg-slate-800/50 transition-colors group">
                                         <td className="px-4 py-5">
                                             <div className="flex flex-col">
-                                                <span className="font-black italic text-white uppercase tracking-tighter text-xs">{att.user.name}</span>
-                                                <span className="text-[9px] text-slate-500 font-bold uppercase tracking-widest leading-none">{att.user.email}</span>
+                                                <span className="font-black italic text-white uppercase tracking-tighter text-xs">{att.user?.name || '-'}</span>
+                                                <span className="text-[9px] text-slate-500 font-bold uppercase tracking-widest leading-none">{att.user?.email || '-'}</span>
                                             </div>
                                         </td>
                                         <td className="px-2 py-4 text-center">
@@ -525,7 +571,11 @@ export default function AttendancePage() {
                                             )}
                                         </td>
                                         <td className="px-2 py-4 text-center">
-                                            {att.deviceId === 'MANUAL_ADMIN' ? (
+                                            {isLeaveRow ? (
+                                                <span className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[8px] font-black border uppercase tracking-wider ${isSickRow ? 'text-sky-300 bg-sky-500/15 border-sky-500/30' : 'text-purple-300 bg-purple-500/15 border-purple-500/30'}`}>
+                                                    {isSickRow ? 'IZIN SAKIT' : 'CUTI'}
+                                                </span>
+                                            ) : att.deviceId === 'MANUAL_ADMIN' ? (
                                                 <span className="inline-flex items-center gap-0.5 text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-full text-[8px] font-black border border-amber-500/30 uppercase tracking-wider">
                                                     MANUAL
                                                 </span>
@@ -595,13 +645,19 @@ export default function AttendancePage() {
                                             )}
                                         </td>
                                         <td className="px-6 py-5 text-center">
-                                            <div className="inline-flex items-center gap-1.5 font-black text-indigo-400 italic bg-indigo-500/10 px-3 py-1.5 rounded-xl border border-indigo-500/20 shadow-lg">
-                                                <Clock className="h-3.5 w-3.5" />
-                                                {formatTime(att.clockIn)}
-                                            </div>
+                                            {(isLeaveRow || isAbsentRow) ? (
+                                                <span className="text-xs text-slate-500 font-bold">-</span>
+                                            ) : (
+                                                <div className="inline-flex items-center gap-1.5 font-black text-indigo-400 italic bg-indigo-500/10 px-3 py-1.5 rounded-xl border border-indigo-500/20 shadow-lg">
+                                                    <Clock className="h-3.5 w-3.5" />
+                                                    {formatTime(att.clockIn)}
+                                                </div>
+                                            )}
                                         </td>
                                         <td className="px-6 py-5 text-center">
-                                            {att.clockOut ? (
+                                            {(isLeaveRow || isAbsentRow) ? (
+                                                <span className="text-xs text-slate-500 font-bold">-</span>
+                                            ) : att.clockOut ? (
                                                 <div className="inline-flex items-center gap-1.5 font-black text-emerald-400 italic bg-emerald-500/10 px-3 py-1.5 rounded-xl border border-emerald-500/20 shadow-lg">
                                                     <Clock className="h-3.5 w-3.5" />
                                                     {formatTime(att.clockOut)}
@@ -618,35 +674,57 @@ export default function AttendancePage() {
                                             {!att.mood && <span className="text-slate-300">-</span>}
                                         </td>
                                         <td className="px-6 py-4 text-center">
-                                            <div className="flex flex-col items-center gap-1">
-                                                <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold ${att.status === 'LATE' ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'}`}>
-                                                    {att.status === 'LATE' ? 'Terlambat' : 'Hadir'}
-                                                </span>
-                                                <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${att.clockOut ? 'bg-slate-800 text-slate-300' : 'bg-yellow-100 text-yellow-800'}`}>
-                                                    {att.clockOut ? 'Lengkap' : 'Active'}
-                                                </span>
-                                            </div>
+                                            {isLeaveRow ? (
+                                                <div className="flex flex-col items-center gap-1">
+                                                    <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold ${isSickRow ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30' : 'bg-purple-500/20 text-purple-300 border border-purple-500/30'}`}>
+                                                        {isSickRow ? 'Sakit' : 'Cuti Tahunan'}
+                                                    </span>
+                                                    {att.leaveReason && att.leaveReason !== '-' && (
+                                                        <span className="text-[10px] text-slate-400 max-w-[160px] truncate" title={att.leaveReason}>
+                                                            {att.leaveReason}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            ) : isAbsentRow ? (
+                                                <div className="flex flex-col items-center gap-1">
+                                                    <span className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-orange-500/20 text-orange-300 border border-orange-500/30">
+                                                        Tidak Hadir (Alpa)
+                                                    </span>
+                                                </div>
+                                            ) : (
+                                                <div className="flex flex-col items-center gap-1">
+                                                    <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold ${att.status === 'LATE' ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                                                        {att.status === 'LATE' ? 'Terlambat' : 'Hadir'}
+                                                    </span>
+                                                    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${att.clockOut ? 'bg-slate-800 text-slate-300' : 'bg-yellow-100 text-yellow-800'}`}>
+                                                        {att.clockOut ? 'Lengkap' : 'Active'}
+                                                    </span>
+                                                </div>
+                                            )}
                                         </td>
                                         <td className="px-4 py-4 text-center print:hidden">
                                             <div className="flex items-center justify-center gap-1.5">
-                                                <button
-                                                    onClick={() => openEditModal(att)}
-                                                    className="p-2 rounded-lg bg-indigo-500/10 text-indigo-400 hover:bg-indigo-500/20 border border-indigo-500/20 transition"
-                                                    title="Edit / Koreksi Absensi"
-                                                >
-                                                    <Pencil className="h-3.5 w-3.5" />
-                                                </button>
+                                                {!isLeaveRow && (
+                                                    <button
+                                                        onClick={() => openEditModal(att)}
+                                                        className="p-2 rounded-lg bg-indigo-500/10 text-indigo-400 hover:bg-indigo-500/20 border border-indigo-500/20 transition"
+                                                        title="Edit / Koreksi Absensi"
+                                                    >
+                                                        <Pencil className="h-3.5 w-3.5" />
+                                                    </button>
+                                                )}
                                                 <button
                                                     onClick={() => handleDeleteAttendance(att)}
                                                     className="p-2 rounded-lg bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 border border-rose-500/20 transition"
-                                                    title="Hapus Absensi"
+                                                    title={isLeaveRow ? 'Hapus Data Cuti/Sakit' : 'Hapus Absensi'}
                                                 >
                                                     <Trash2 className="h-3.5 w-3.5" />
                                                 </button>
                                             </div>
                                         </td>
                                     </tr>
-                                ))}
+                                    );
+                                })}
                             </tbody>
                         </table>
                     </div>
@@ -671,7 +749,7 @@ export default function AttendancePage() {
                                     {editingAttendance ? 'Koreksi Absensi Karyawan' : 'Input Absensi Manual'}
                                 </h3>
                                 <p className="text-[11px] text-slate-400 mt-0.5">
-                                    {editingAttendance ? editingAttendance.user.name : 'Untuk karyawan yang lupa clock-in / clock-out'}
+                                    {editingAttendance ? editingAttendance.user?.name : 'Input Hadir, Terlambat, Alpa, Sakit, atau Cuti oleh HR'}
                                 </p>
                             </div>
                             <button
@@ -708,48 +786,9 @@ export default function AttendancePage() {
 
                             <div>
                                 <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
-                                    Tanggal Kehadiran
-                                </label>
-                                <input
-                                    type="date"
-                                    required
-                                    value={manualForm.date}
-                                    onChange={(e) => setManualForm({ ...manualForm, date: e.target.value })}
-                                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
-                                />
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
-                                        Jam Masuk (WIB)
-                                    </label>
-                                    <input
-                                        type="time"
-                                        required
-                                        value={manualForm.clockInTime}
-                                        onChange={(e) => setManualForm({ ...manualForm, clockInTime: e.target.value })}
-                                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
-                                        Jam Keluar (Opsional)
-                                    </label>
-                                    <input
-                                        type="time"
-                                        value={manualForm.clockOutTime}
-                                        onChange={(e) => setManualForm({ ...manualForm, clockOutTime: e.target.value })}
-                                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
-                                    />
-                                </div>
-                            </div>
-
-                            <div>
-                                <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
                                     Status Presensi
                                 </label>
-                                <div className="grid grid-cols-2 gap-2">
+                                <div className={`grid gap-2 ${editingAttendance ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-3'}`}>
                                     <button
                                         type="button"
                                         onClick={() => setManualForm({ ...manualForm, status: 'PRESENT' })}
@@ -759,7 +798,7 @@ export default function AttendancePage() {
                                                 : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
                                         }`}
                                     >
-                                        Hadir (Tepat Waktu)
+                                        Hadir
                                     </button>
                                     <button
                                         type="button"
@@ -772,11 +811,147 @@ export default function AttendancePage() {
                                     >
                                         Terlambat
                                     </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setManualForm({ ...manualForm, status: 'ABSENT' })}
+                                        className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition ${
+                                            manualForm.status === 'ABSENT'
+                                                ? 'bg-orange-500/20 border-orange-500 text-orange-300'
+                                                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                                        }`}
+                                    >
+                                        Alpa / Absen
+                                    </button>
+                                    {!editingAttendance && (
+                                        <>
+                                            <button
+                                                type="button"
+                                                onClick={() => setManualForm({ ...manualForm, status: 'SICK', endDate: manualForm.endDate || manualForm.date })}
+                                                className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition ${
+                                                    manualForm.status === 'SICK'
+                                                        ? 'bg-sky-500/20 border-sky-500 text-sky-300'
+                                                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                                                }`}
+                                            >
+                                                Sakit
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setManualForm({ ...manualForm, status: 'LEAVE', endDate: manualForm.endDate || manualForm.date })}
+                                                className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition ${
+                                                    manualForm.status === 'LEAVE'
+                                                        ? 'bg-purple-500/20 border-purple-500 text-purple-300'
+                                                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                                                }`}
+                                            >
+                                                Cuti
+                                            </button>
+                                        </>
+                                    )}
                                 </div>
                             </div>
 
+                            {(manualForm.status === 'SICK' || manualForm.status === 'LEAVE') ? (
+                                <>
+                                    <div className="grid grid-cols-2 gap-3">
+                                        <div>
+                                            <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
+                                                Tanggal Mulai
+                                            </label>
+                                            <input
+                                                type="date"
+                                                required
+                                                value={manualForm.date}
+                                                onChange={(e) => {
+                                                    const nextStart = e.target.value;
+                                                    setManualForm({
+                                                        ...manualForm,
+                                                        date: nextStart,
+                                                        endDate: (!manualForm.endDate || manualForm.endDate < nextStart) ? nextStart : manualForm.endDate
+                                                    });
+                                                }}
+                                                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
+                                                Tanggal Selesai
+                                            </label>
+                                            <input
+                                                type="date"
+                                                required
+                                                min={manualForm.date}
+                                                value={manualForm.endDate}
+                                                onChange={(e) => setManualForm({ ...manualForm, endDate: e.target.value })}
+                                                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                                            />
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
+                                            Keterangan / Alasan (Opsional)
+                                        </label>
+                                        <input
+                                            type="text"
+                                            placeholder={manualForm.status === 'SICK' ? 'Contoh: Demam / Surat dokter' : 'Contoh: Keperluan keluarga'}
+                                            value={manualForm.reason}
+                                            onChange={(e) => setManualForm({ ...manualForm, reason: e.target.value })}
+                                            className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500 placeholder:text-slate-600"
+                                        />
+                                    </div>
+                                </>
+                            ) : (
+                                <>
+                                    <div>
+                                        <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
+                                            Tanggal Kehadiran
+                                        </label>
+                                        <input
+                                            type="date"
+                                            required
+                                            value={manualForm.date}
+                                            onChange={(e) => setManualForm({ ...manualForm, date: e.target.value })}
+                                            className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                                        />
+                                    </div>
+
+                                    {manualForm.status !== 'ABSENT' && (
+                                        <div className="grid grid-cols-2 gap-3">
+                                            <div>
+                                                <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
+                                                    Jam Masuk (WIB)
+                                                </label>
+                                                <input
+                                                    type="time"
+                                                    required
+                                                    value={manualForm.clockInTime}
+                                                    onChange={(e) => setManualForm({ ...manualForm, clockInTime: e.target.value })}
+                                                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">
+                                                    Jam Keluar (Opsional)
+                                                </label>
+                                                <input
+                                                    type="time"
+                                                    value={manualForm.clockOutTime}
+                                                    onChange={(e) => setManualForm({ ...manualForm, clockOutTime: e.target.value })}
+                                                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                                                />
+                                            </div>
+                                        </div>
+                                    )}
+                                </>
+                            )}
+
                             <p className="text-[11px] text-slate-400 bg-slate-950/70 border border-slate-800 rounded-xl p-3 leading-relaxed">
-                                Setelah menyimpan koreksi absensi, klik <strong className="text-indigo-400">Hitung Gaji</strong> ulang di menu <strong>Penggajian (Payroll)</strong> agar jumlah kehadiran &amp; potongan otomatis diperbarui.
+                                {(manualForm.status === 'SICK' || manualForm.status === 'LEAVE')
+                                    ? <>Data <strong className="text-indigo-400">{manualForm.status === 'SICK' ? 'Sakit' : 'Cuti'}</strong> otomatis tercatat berstatus <strong>Disetujui (Approved)</strong> dan sinkron ke Laporan Excel, Menu Cuti, serta hitungan Payroll.</>
+                                    : manualForm.status === 'ABSENT'
+                                        ? <>Karyawan ditandai <strong className="text-orange-400">Alpa / Tidak Hadir</strong> (tidak dihitung masuk di Payroll). Klik <strong>Hitung Gaji</strong> ulang di menu Penggajian untuk memperbarui slip.</>
+                                        : <>Setelah menyimpan koreksi absensi, klik <strong className="text-indigo-400">Hitung Gaji</strong> ulang di menu <strong>Penggajian (Payroll)</strong> agar jumlah kehadiran &amp; potongan otomatis diperbarui.</>
+                                }
                             </p>
 
                             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">

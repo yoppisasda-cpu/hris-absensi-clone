@@ -6043,7 +6043,8 @@ async function recalculateAttendanceForUserAndDate(userId: number, date: Date, t
     const recentAttendances = await prisma.attendance.findMany({
       where: {
         userId: userId,
-        companyId: tenantId
+        companyId: tenantId,
+        status: { not: 'ABSENT' }
       },
       orderBy: { clockIn: 'desc' },
       take: 100
@@ -6465,6 +6466,7 @@ async function clockInHandler(req: Request, res: Response) {
     const existingAttendance = await prisma.attendance.findFirst({
       where: {
         userId: userId,
+        status: { not: 'ABSENT' },
         clockIn: {
           gte: dayStart,
           lt: dayEnd
@@ -6688,13 +6690,99 @@ app.get('/api/attendance', tenantMiddleware, async (req: Request, res: Response)
       include: { user: { select: { name: true, email: true } } },
       orderBy: { clockIn: 'desc' },
     });
+
+    if (String(req.query.includeLeaves || '') === 'true') {
+      const toWibDateStr = (dt: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(dt);
+      const rangeStartStr = toWibDateStr(targetDate);
+      const rangeEndStr = toWibDateStr(new Date(nextDate.getTime() - 1000));
+
+      // Query approved leaves overlapping [rangeStartStr, rangeEndStr] with a 1-day buffer for UTC/WIB date storage
+      const leaveWindowStart = new Date(targetDate.getTime() - 24 * 60 * 60 * 1000);
+      const leaveWindowEnd = new Date(nextDate.getTime() + 24 * 60 * 60 * 1000);
+
+      const approvedLeaves = await prisma.leaveRequest.findMany({
+        where: {
+          companyId: tenantId,
+          status: 'APPROVED',
+          startDate: { lte: leaveWindowEnd },
+          endDate: { gte: leaveWindowStart },
+        },
+        include: { user: { select: { name: true, email: true } } },
+        orderBy: { startDate: 'asc' },
+      });
+
+      const attendedUserDaySet = new Set<string>();
+      for (const att of attendances) {
+        attendedUserDaySet.add(`${att.userId}_${toWibDateStr(new Date(att.clockIn))}`);
+      }
+
+      const seenLeaveUserDaySet = new Set<string>();
+      const leaveEntries: any[] = [];
+
+      for (const lv of approvedLeaves) {
+        const lvStartStr = toWibDateStr(new Date(lv.startDate));
+        const lvEndStr = toWibDateStr(new Date(lv.endDate));
+        const clampedStartStr = lvStartStr > rangeStartStr ? lvStartStr : rangeStartStr;
+        const clampedEndStr = lvEndStr < rangeEndStr ? lvEndStr : rangeEndStr;
+
+        if (clampedStartStr > clampedEndStr) continue;
+
+        const [sy, sm, sd] = clampedStartStr.split('-').map(Number);
+        const [ey, em, ed] = clampedEndStr.split('-').map(Number);
+        const endUtc = Date.UTC(ey, em - 1, ed);
+        let dayOffset = 0;
+
+        for (let cur = Date.UTC(sy, sm - 1, sd); cur <= endUtc; cur += 24 * 60 * 60 * 1000) {
+          dayOffset++;
+          const dt = new Date(cur);
+          const curStr = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+          const key = `${lv.userId}_${curStr}`;
+          if (attendedUserDaySet.has(key) || seenLeaveUserDaySet.has(key)) continue;
+          seenLeaveUserDaySet.add(key);
+
+          leaveEntries.push({
+            id: -(lv.id * 1000 + dayOffset),
+            userId: lv.userId,
+            companyId: lv.companyId,
+            clockIn: new Date(`${curStr}T00:00:00+07:00`).toISOString(),
+            clockOut: null,
+            lat: null,
+            lng: null,
+            clockOutLat: null,
+            clockOutLng: null,
+            photoUrl: null,
+            clockOutPhotoUrl: null,
+            mood: null,
+            moodScore: null,
+            faceSimilarityScore: null,
+            isFaceVerified: false,
+            fraudScore: 0,
+            isSuspicious: false,
+            deviceId: null,
+            status: lv.type === 'SICK' ? 'SICK' : 'LEAVE',
+            lateMinutes: 0,
+            earlyCheckOutMinutes: 0,
+            isLeave: true,
+            leaveRequestId: lv.id,
+            leaveStartDate: lvStartStr,
+            leaveEndDate: lvEndStr,
+            leaveType: lv.type,
+            leaveReason: String(lv.reason || '').replace(/\s+/g, ' ').trim() || '-',
+            user: lv.user,
+          });
+        }
+      }
+
+      return res.json([...attendances, ...leaveEntries]);
+    }
+
     res.json(attendances);
   } catch (error) {
     res.status(500).json({ error: 'Gagal mengambil daftar absensi' });
   }
 });
 
-// C1.2. Admin/HR Input Absensi Manual (untuk karyawan lupa absen)
+// C1.2. Admin/HR Input Absensi Manual (Hadir, Terlambat, Alpa/Tidak Hadir, Sakit, Cuti)
 app.post('/api/attendance/manual', tenantMiddleware, async (req: Request, res: Response) => {
   try {
     const tenantId = Number((req as any).tenantId);
@@ -6705,7 +6793,7 @@ app.post('/api/attendance/manual', tenantMiddleware, async (req: Request, res: R
       return res.status(403).json({ error: 'Anda tidak memiliki izin untuk menginput absensi manual.' });
     }
 
-    const { userId, date, clockInTime, clockOutTime, status } = req.body;
+    const { userId, date, endDate, clockInTime, clockOutTime, status, reason } = req.body;
     const targetUserId = Number(userId);
     if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
       return res.status(400).json({ error: 'Karyawan wajib dipilih.' });
@@ -6713,14 +6801,11 @@ app.post('/api/attendance/manual', tenantMiddleware, async (req: Request, res: R
     if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
       return res.status(400).json({ error: 'Format tanggal tidak valid (YYYY-MM-DD).' });
     }
-    if (!clockInTime || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(clockInTime))) {
-      return res.status(400).json({ error: 'Format jam masuk tidak valid (HH:mm, 00:00–23:59).' });
-    }
-    if (clockOutTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(clockOutTime))) {
-      return res.status(400).json({ error: 'Format jam keluar tidak valid (HH:mm, 00:00–23:59).' });
-    }
 
-    const normalizedStatus = status === 'LATE' ? 'LATE' : 'PRESENT';
+    const rawStatus = String(status || 'PRESENT').toUpperCase();
+    if (!['PRESENT', 'LATE', 'ABSENT', 'SICK', 'LEAVE'].includes(rawStatus)) {
+      return res.status(400).json({ error: 'Status presensi tidak valid.' });
+    }
 
     const targetUser = await prisma.user.findFirst({
       where: { id: targetUserId, companyId: tenantId },
@@ -6730,28 +6815,141 @@ app.post('/api/attendance/manual', tenantMiddleware, async (req: Request, res: R
       return res.status(404).json({ error: 'Karyawan tidak ditemukan di perusahaan ini.' });
     }
 
-    const clockInDate = new Date(`${date}T${clockInTime}:00+07:00`);
-    const resolvedJakartaDate = !isNaN(clockInDate.getTime())
-      ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(clockInDate)
+    // Validasi kalender tanggal mulai
+    const startCheckDate = new Date(`${date}T00:00:00+07:00`);
+    const resolvedStartStr = !isNaN(startCheckDate.getTime())
+      ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(startCheckDate)
       : '';
-    if (isNaN(clockInDate.getTime()) || resolvedJakartaDate !== date) {
-      return res.status(400).json({ error: 'Tanggal atau jam masuk tidak valid.' });
+    if (isNaN(startCheckDate.getTime()) || resolvedStartStr !== date) {
+      return res.status(400).json({ error: 'Tanggal mulai tidak valid.' });
     }
 
-    let clockOutDate: Date | null = null;
-    if (clockOutTime) {
-      clockOutDate = new Date(`${date}T${clockOutTime}:00+07:00`);
-      if (isNaN(clockOutDate.getTime())) {
-        return res.status(400).json({ error: 'Jam keluar tidak valid.' });
+    // Cabang 1: SAKIT atau CUTI -> simpan sebagai LeaveRequest (APPROVED) agar sinkron ke Payroll, Excel, & Menu Cuti
+    if (rawStatus === 'SICK' || rawStatus === 'LEAVE') {
+      const endDateStr = endDate ? String(endDate) : String(date);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(endDateStr)) {
+        return res.status(400).json({ error: 'Format tanggal selesai tidak valid (YYYY-MM-DD).' });
       }
-      // Dukung shift malam (clockOut melewati tengah malam)
-      if (clockOutDate.getTime() <= clockInDate.getTime()) {
-        clockOutDate = new Date(clockOutDate.getTime() + 24 * 60 * 60 * 1000);
+      const endCheckDate = new Date(`${endDateStr}T00:00:00+07:00`);
+      const resolvedEndStr = !isNaN(endCheckDate.getTime())
+        ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(endCheckDate)
+        : '';
+      if (isNaN(endCheckDate.getTime()) || resolvedEndStr !== endDateStr) {
+        return res.status(400).json({ error: 'Tanggal selesai tidak valid.' });
+      }
+      if (endDateStr < String(date)) {
+        return res.status(400).json({ error: 'Tanggal selesai tidak boleh lebih awal dari tanggal mulai.' });
+      }
+
+      const startUtc = new Date(`${date}T00:00:00.000Z`);
+      const endUtc = new Date(`${endDateStr}T00:00:00.000Z`);
+      const spanDays = Math.round((endUtc.getTime() - startUtc.getTime()) / (24 * 60 * 60 * 1000)) + 1;
+      if (spanDays > 90) {
+        return res.status(400).json({ error: 'Rentang tanggal sakit/cuti maksimal 90 hari per input.' });
+      }
+
+      // Cek tumpang tindih dengan cuti/sakit APPROVED yang sudah ada
+      const overlappingLeave = await prisma.leaveRequest.findFirst({
+        where: {
+          companyId: tenantId,
+          userId: targetUserId,
+          status: 'APPROVED',
+          startDate: { lte: endUtc },
+          endDate: { gte: startUtc }
+        }
+      });
+      if (overlappingLeave) {
+        return res.status(400).json({ error: 'Karyawan ini sudah memiliki data cuti/sakit yang disetujui pada rentang tanggal tersebut.' });
+      }
+
+      // Cek apakah ada data absensi di rentang tanggal tersebut
+      const rangeDayEnd = new Date(endCheckDate.getTime() + 24 * 60 * 60 * 1000);
+      const overlappingAtt = await prisma.attendance.findFirst({
+        where: {
+          companyId: tenantId,
+          userId: targetUserId,
+          clockIn: { gte: startCheckDate, lt: rangeDayEnd }
+        }
+      });
+      if (overlappingAtt) {
+        return res.status(400).json({ error: 'Karyawan ini sudah memiliki data absensi pada rentang tanggal tersebut. Hapus absensi dulu jika ingin mengubah ke Sakit/Cuti.' });
+      }
+
+      const leaveType = rawStatus === 'SICK' ? 'SICK' : 'ANNUAL';
+      const cleanedReason = String(reason || '').replace(/\s+/g, ' ').trim()
+        || (leaveType === 'SICK' ? 'Sakit (Input Manual HR)' : 'Cuti Tahunan (Input Manual HR)');
+
+      const createdLeave = await prisma.leaveRequest.create({
+        data: {
+          companyId: tenantId,
+          userId: targetUserId,
+          startDate: startUtc,
+          endDate: endUtc,
+          type: leaveType,
+          reason: cleanedReason,
+          status: 'APPROVED',
+          approverId: actorUserId
+        },
+        include: { user: { select: { name: true, email: true } } }
+      });
+
+      await prisma.auditLog.create({
+        data: {
+          companyId: tenantId,
+          userId: actorUserId,
+          action: 'MANUAL_LEAVE_CREATE',
+          entity: 'LeaveRequest',
+          entityId: String(createdLeave.id),
+          details: JSON.stringify({
+            employeeName: targetUser.name,
+            startDate: date,
+            endDate: endDateStr,
+            type: leaveType,
+            reason: cleanedReason
+          })
+        }
+      }).catch(() => { });
+
+      return res.status(201).json({ ...createdLeave, isLeave: true });
+    }
+
+    // Cabang 2: HADIR, TERLAMBAT, atau ALPA (ABSENT) -> simpan ke tabel Attendance
+    const normalizedStatus = rawStatus as 'PRESENT' | 'LATE' | 'ABSENT';
+    let clockInDate: Date;
+    let clockOutDate: Date | null = null;
+
+    if (normalizedStatus === 'ABSENT') {
+      clockInDate = startCheckDate;
+    } else {
+      if (!clockInTime || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(clockInTime))) {
+        return res.status(400).json({ error: 'Format jam masuk tidak valid (HH:mm, 00:00–23:59).' });
+      }
+      if (clockOutTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(clockOutTime))) {
+        return res.status(400).json({ error: 'Format jam keluar tidak valid (HH:mm, 00:00–23:59).' });
+      }
+
+      clockInDate = new Date(`${date}T${clockInTime}:00+07:00`);
+      const resolvedJakartaDate = !isNaN(clockInDate.getTime())
+        ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(clockInDate)
+        : '';
+      if (isNaN(clockInDate.getTime()) || resolvedJakartaDate !== date) {
+        return res.status(400).json({ error: 'Tanggal atau jam masuk tidak valid.' });
+      }
+
+      if (clockOutTime) {
+        clockOutDate = new Date(`${date}T${clockOutTime}:00+07:00`);
+        if (isNaN(clockOutDate.getTime())) {
+          return res.status(400).json({ error: 'Jam keluar tidak valid.' });
+        }
+        // Dukung shift malam (clockOut melewati tengah malam)
+        if (clockOutDate.getTime() <= clockInDate.getTime()) {
+          clockOutDate = new Date(clockOutDate.getTime() + 24 * 60 * 60 * 1000);
+        }
       }
     }
 
     // Cegah duplikat absensi di tanggal WIB yang sama
-    const dayStart = new Date(`${date}T00:00:00+07:00`);
+    const dayStart = startCheckDate;
     const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
     const existingSameDay = await prisma.attendance.findFirst({
       where: {
@@ -6762,6 +6960,23 @@ app.post('/api/attendance/manual', tenantMiddleware, async (req: Request, res: R
     });
     if (existingSameDay) {
       return res.status(400).json({ error: 'Karyawan ini sudah memiliki data absensi pada tanggal tersebut. Silakan gunakan tombol Edit.' });
+    }
+
+    // Untuk ABSENT, cegah bentrok dengan cuti/sakit APPROVED di tanggal yang sama
+    if (normalizedStatus === 'ABSENT') {
+      const targetUtc = new Date(`${date}T00:00:00.000Z`);
+      const existingLeave = await prisma.leaveRequest.findFirst({
+        where: {
+          companyId: tenantId,
+          userId: targetUserId,
+          status: 'APPROVED',
+          startDate: { lte: targetUtc },
+          endDate: { gte: targetUtc }
+        }
+      });
+      if (existingLeave) {
+        return res.status(400).json({ error: 'Karyawan ini memiliki cuti/sakit disetujui pada tanggal tersebut. Hapus cuti/sakit dulu jika ingin menandai Alpa.' });
+      }
     }
 
     // Hitung lateMinutes jika status LATE dan karyawan punya shift
@@ -6784,7 +6999,7 @@ app.post('/api/attendance/manual', tenantMiddleware, async (req: Request, res: R
         lateMinutes,
         earlyCheckOutMinutes: 0,
         deviceId: 'MANUAL_ADMIN',
-        isFaceVerified: true,
+        isFaceVerified: normalizedStatus !== 'ABSENT',
         isSuspicious: false,
         fraudScore: 0
       },
@@ -6801,8 +7016,8 @@ app.post('/api/attendance/manual', tenantMiddleware, async (req: Request, res: R
         details: JSON.stringify({
           employeeName: targetUser.name,
           date,
-          clockInTime,
-          clockOutTime: clockOutTime || null,
+          clockInTime: normalizedStatus === 'ABSENT' ? null : clockInTime,
+          clockOutTime: normalizedStatus === 'ABSENT' ? null : (clockOutTime || null),
           status: normalizedStatus
         })
       }
@@ -6844,35 +7059,52 @@ app.put('/api/attendance/:id', tenantMiddleware, async (req: Request, res: Respo
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr))) {
       return res.status(400).json({ error: 'Format tanggal tidak valid (YYYY-MM-DD).' });
     }
-    if (!clockInTime || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(clockInTime))) {
-      return res.status(400).json({ error: 'Format jam masuk tidak valid (HH:mm, 00:00–23:59).' });
-    }
-    if (clockOutTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(clockOutTime))) {
-      return res.status(400).json({ error: 'Format jam keluar tidak valid (HH:mm, 00:00–23:59).' });
-    }
 
-    const normalizedStatus = status === 'LATE' ? 'LATE' : 'PRESENT';
-    const clockInDate = new Date(`${dateStr}T${clockInTime}:00+07:00`);
-    const resolvedEditDate = !isNaN(clockInDate.getTime())
-      ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(clockInDate)
+    const rawStatus = String(status || 'PRESENT').toUpperCase();
+    const normalizedStatus: 'PRESENT' | 'LATE' | 'ABSENT' =
+      rawStatus === 'ABSENT' ? 'ABSENT' : (rawStatus === 'LATE' ? 'LATE' : 'PRESENT');
+
+    const dayStart = new Date(`${dateStr}T00:00:00+07:00`);
+    const resolvedDayStr = !isNaN(dayStart.getTime())
+      ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(dayStart)
       : '';
-    if (isNaN(clockInDate.getTime()) || resolvedEditDate !== dateStr) {
-      return res.status(400).json({ error: 'Tanggal atau jam masuk tidak valid.' });
+    if (isNaN(dayStart.getTime()) || resolvedDayStr !== dateStr) {
+      return res.status(400).json({ error: 'Tanggal tidak valid.' });
     }
 
+    let clockInDate: Date;
     let clockOutDate: Date | null = null;
-    if (clockOutTime) {
-      clockOutDate = new Date(`${dateStr}T${clockOutTime}:00+07:00`);
-      if (isNaN(clockOutDate.getTime())) {
-        return res.status(400).json({ error: 'Jam keluar tidak valid.' });
+
+    if (normalizedStatus === 'ABSENT') {
+      clockInDate = dayStart;
+    } else {
+      if (!clockInTime || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(clockInTime))) {
+        return res.status(400).json({ error: 'Format jam masuk tidak valid (HH:mm, 00:00–23:59).' });
       }
-      if (clockOutDate.getTime() <= clockInDate.getTime()) {
-        clockOutDate = new Date(clockOutDate.getTime() + 24 * 60 * 60 * 1000);
+      if (clockOutTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(clockOutTime))) {
+        return res.status(400).json({ error: 'Format jam keluar tidak valid (HH:mm, 00:00–23:59).' });
+      }
+
+      clockInDate = new Date(`${dateStr}T${clockInTime}:00+07:00`);
+      const resolvedEditDate = !isNaN(clockInDate.getTime())
+        ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(clockInDate)
+        : '';
+      if (isNaN(clockInDate.getTime()) || resolvedEditDate !== dateStr) {
+        return res.status(400).json({ error: 'Tanggal atau jam masuk tidak valid.' });
+      }
+
+      if (clockOutTime) {
+        clockOutDate = new Date(`${dateStr}T${clockOutTime}:00+07:00`);
+        if (isNaN(clockOutDate.getTime())) {
+          return res.status(400).json({ error: 'Jam keluar tidak valid.' });
+        }
+        if (clockOutDate.getTime() <= clockInDate.getTime()) {
+          clockOutDate = new Date(clockOutDate.getTime() + 24 * 60 * 60 * 1000);
+        }
       }
     }
 
     // Cegah tabrakan tanggal dengan absensi lain milik karyawan yang sama
-    const dayStart = new Date(`${dateStr}T00:00:00+07:00`);
     const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
     const conflict = await prisma.attendance.findFirst({
       where: {
@@ -6884,6 +7116,22 @@ app.put('/api/attendance/:id', tenantMiddleware, async (req: Request, res: Respo
     });
     if (conflict) {
       return res.status(400).json({ error: 'Sudah ada data absensi lain untuk karyawan ini pada tanggal tersebut.' });
+    }
+
+    if (normalizedStatus === 'ABSENT') {
+      const targetUtc = new Date(`${dateStr}T00:00:00.000Z`);
+      const existingLeave = await prisma.leaveRequest.findFirst({
+        where: {
+          companyId: tenantId,
+          userId: existing.userId,
+          status: 'APPROVED',
+          startDate: { lte: targetUtc },
+          endDate: { gte: targetUtc }
+        }
+      });
+      if (existingLeave) {
+        return res.status(400).json({ error: 'Karyawan ini memiliki cuti/sakit disetujui pada tanggal tersebut. Hapus cuti/sakit dulu jika ingin menandai Alpa.' });
+      }
     }
 
     let lateMinutes = 0;
@@ -6916,8 +7164,8 @@ app.put('/api/attendance/:id', tenantMiddleware, async (req: Request, res: Respo
         details: JSON.stringify({
           employeeName: existing.user?.name,
           date: dateStr,
-          clockInTime,
-          clockOutTime: clockOutTime || null,
+          clockInTime: normalizedStatus === 'ABSENT' ? null : clockInTime,
+          clockOutTime: normalizedStatus === 'ABSENT' ? null : (clockOutTime || null),
           status: normalizedStatus
         })
       }
@@ -6977,6 +7225,55 @@ app.delete('/api/attendance/:id', tenantMiddleware, async (req: Request, res: Re
   }
 });
 
+// C1.5. Admin/HR Hapus Data Cuti/Sakit dari halaman Absensi
+app.delete('/api/leaves/:id', tenantMiddleware, async (req: Request, res: Response) => {
+  try {
+    const tenantId = Number((req as any).tenantId);
+    const actorUserId = Number((req as any).userId) || null;
+    const userRole = (req as any).userRole;
+
+    if (!['ADMIN', 'SUPERADMIN', 'OWNER', 'HR', 'MANAGER', 'FINANCE'].includes(userRole)) {
+      return res.status(403).json({ error: 'Anda tidak memiliki izin untuk menghapus data cuti/sakit.' });
+    }
+
+    const leaveId = Number(req.params.id);
+    if (!Number.isInteger(leaveId) || leaveId <= 0) {
+      return res.status(400).json({ error: 'ID cuti/sakit tidak valid.' });
+    }
+
+    const existing = await prisma.leaveRequest.findFirst({
+      where: { id: leaveId, companyId: tenantId },
+      include: { user: { select: { name: true } } }
+    });
+    if (!existing) {
+      return res.status(404).json({ error: 'Data cuti/sakit tidak ditemukan.' });
+    }
+
+    await prisma.leaveRequest.delete({ where: { id: leaveId } });
+
+    await prisma.auditLog.create({
+      data: {
+        companyId: tenantId,
+        userId: actorUserId,
+        action: 'MANUAL_LEAVE_DELETE',
+        entity: 'LeaveRequest',
+        entityId: String(leaveId),
+        details: JSON.stringify({
+          employeeName: existing.user?.name,
+          type: existing.type,
+          startDate: existing.startDate,
+          endDate: existing.endDate
+        })
+      }
+    }).catch(() => { });
+
+    res.json({ message: 'Data cuti/sakit berhasil dihapus.' });
+  } catch (error: any) {
+    console.error('MANUAL LEAVE DELETE ERROR:', error);
+    res.status(500).json({ error: 'Gagal menghapus data cuti/sakit: ' + error.message });
+  }
+});
+
 // C2. Endpoint Karyawan Melakukan Clock-Out
 app.patch('/api/attendance/clock-out', tenantMiddleware, uploadAttendance.single('photo'), async (req: Request, res: Response) => {
   try {
@@ -6999,6 +7296,7 @@ app.patch('/api/attendance/clock-out', tenantMiddleware, uploadAttendance.single
       where: {
         userId: userId,
         companyId: tenantId,
+        status: { not: 'ABSENT' },
         clockIn: { gte: dayStart, lte: dayEnd },
         clockOut: null
       },
@@ -7193,6 +7491,7 @@ app.get('/api/attendance/status', tenantMiddleware, async (req: Request, res: Re
       where: {
         userId: userId,
         companyId: tenantId,
+        status: { not: 'ABSENT' },
         clockIn: { gte: dayStart, lte: dayEnd }
       },
       orderBy: { clockIn: 'desc' }
@@ -8421,7 +8720,7 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
       existingPayrolls
     ] = await Promise.all([
       prisma.attendance.findMany({
-        where: { companyId: tenantId, userId: { in: userIds }, clockIn: { gte: startDate, lte: endDate } },
+        where: { companyId: tenantId, userId: { in: userIds }, status: { in: ['PRESENT', 'LATE'] }, clockIn: { gte: startDate, lte: endDate } },
         select: { userId: true, status: true, clockIn: true }
       }),
       prisma.leaveRequest.findMany({
@@ -10819,6 +11118,7 @@ app.get('/api/stats/summary', tenantMiddleware, async (req: Request, res: Respon
       by: ['userId'],
       where: {
         ...({ companyId: tenantId }),
+        status: { in: ['PRESENT', 'LATE'] },
         clockIn: { gte: today }
       }
     });
@@ -11096,7 +11396,7 @@ app.get('/api/stats/ai-insights', tenantMiddleware, async (req: Request, res: Re
         where: { companyId: tenantId, status: 'LATE', clockIn: { gte: todayStartWIB } }
       }),
       prisma.attendance.count({
-        where: { companyId: tenantId, clockIn: { gte: todayStartWIB } }
+        where: { companyId: tenantId, status: { in: ['PRESENT', 'LATE'] }, clockIn: { gte: todayStartWIB } }
       }),
       prisma.product.findMany({
         where: {
@@ -12379,6 +12679,7 @@ app.get('/api/stats/trends', tenantMiddleware, async (req: Request, res: Respons
       const attendances = await prisma.attendance.findMany({
         where: {
           ...({ companyId: tenantId }),
+          status: { in: ['PRESENT', 'LATE'] },
           clockIn: {
             gte: date,
             lt: nextDate
@@ -13756,7 +14057,7 @@ app.get('/api/executive/analytics-overview', tenantMiddleware, async (req: Reque
         select: { id: true, name: true, division: true, jobTitle: true, contractEndDate: true }
       }),
       prisma.attendance.findMany({
-        where: { companyId: tenantId, clockIn: { gte: start28d, lte: nowDate } },
+        where: { companyId: tenantId, status: { in: ['PRESENT', 'LATE'] }, clockIn: { gte: start28d, lte: nowDate } },
         select: { userId: true, clockIn: true, status: true }
       }),
       prisma.overtimeRequest.findMany({
@@ -23037,17 +23338,30 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
     const top10Products = Object.values(productSummaryMap).sort((a, b) => b.totalRevenue - a.totalRevenue).slice(0, 10);
 
     const totalBills = sales.length;
+    const getEffectiveSaleTax = (s: any) => {
+      const netTot = Number(s.netTotalAmount !== undefined ? s.netTotalAmount : s.totalAmount || 0);
+      const rawTot = Number(s.totalAmount) || 0;
+      const rawTax = Number(s.taxAmount) || 0;
+      if (rawTax <= 0 || netTot <= 0) return 0;
+      if (rawTot > 0 && Math.abs(netTot - rawTot) > 0.01) {
+        return Math.min(netTot, Math.round(rawTax * (netTot / rawTot)));
+      }
+      return Math.min(netTot, rawTax);
+    };
     const totalPenjualan = sales.reduce((sum, s) => sum + Number(s.netTotalAmount !== undefined ? s.netTotalAmount : s.totalAmount || 0), 0);
+    const totalPajak = sales.reduce((sum, s) => sum + getEffectiveSaleTax(s), 0);
+    const taxedBillsCount = sales.reduce((cnt, s) => cnt + (getEffectiveSaleTax(s) > 0 ? 1 : 0), 0);
+    const omzetSebelumPajak = Math.max(0, totalPenjualan - totalPajak);
     const totalItemsTerjual = saleItems.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
     const rataRataPerBill = totalBills > 0 ? (totalPenjualan / totalBills) : 0;
     const itemsPerBill = totalBills > 0 ? (totalItemsTerjual / totalBills) : 0;
 
     const systemTotalHpp = Object.values(categoryMap).reduce((sum, c) => sum + c.systemCost, 0);
     const simulatedTotalHpp = Object.values(categoryMap).reduce((sum, c) => sum + c.simulatedCost, 0);
-    const systemGrossProfit = totalPenjualan - systemTotalHpp;
-    const simulatedGrossProfit = totalPenjualan - simulatedTotalHpp;
-    const systemMargin = totalPenjualan > 0 ? (systemGrossProfit / totalPenjualan) : 0;
-    const simulatedMargin = totalPenjualan > 0 ? (simulatedGrossProfit / totalPenjualan) : 0;
+    const systemGrossProfit = omzetSebelumPajak - systemTotalHpp;
+    const simulatedGrossProfit = omzetSebelumPajak - simulatedTotalHpp;
+    const systemMargin = omzetSebelumPajak > 0 ? (systemGrossProfit / omzetSebelumPajak) : 0;
+    const simulatedMargin = omzetSebelumPajak > 0 ? (simulatedGrossProfit / omzetSebelumPajak) : 0;
     const systemGpPerBill = totalBills > 0 ? (systemGrossProfit / totalBills) : 0;
     const simulatedGpPerBill = totalBills > 0 ? (simulatedGrossProfit / totalBills) : 0;
 
@@ -23055,7 +23369,7 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
     const invalidHppProds = allProds.filter(p => p.costPrice <= 100 || (p.totalRevenue > 0 && p.totalCost >= p.totalRevenue));
     const invalidHppCount = invalidHppProds.length;
     const invalidHppRevenue = invalidHppProds.reduce((sum, p) => sum + p.totalRevenue, 0);
-    const invalidHppRevenueShare = totalPenjualan > 0 ? (invalidHppRevenue / totalPenjualan) : 0;
+    const invalidHppRevenueShare = omzetSebelumPajak > 0 ? (invalidHppRevenue / omzetSebelumPajak) : 0;
 
     // 5. Create Workbook with 4 Sheets (Dashboard Performa as Sheet 1)
     const workbook = new ExcelJS.Workbook();
@@ -23072,8 +23386,8 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
       { key: 'colD', width: 14 },
       { key: 'colE', width: 18 },
       { key: 'colF', width: 14 },
-      { key: 'colG', width: 18 },
-      { key: 'colH', width: 18 },
+      { key: 'colG', width: 23 },
+      { key: 'colH', width: 20 },
     ];
 
     const borderThin = {
@@ -23128,7 +23442,10 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
       c6.alignment = { vertical: 'middle', horizontal: 'center' };
     }
 
-    buildCard('A', 'B', 'TOTAL PENJUALAN', `Rp ${totalPenjualan.toLocaleString('id-ID')}`, `Omzet dari ${productSummaries.length} menu terjual`, 'FF1D4ED8', 'FFEFF6FF', 'FF1D4ED8');
+    const totalPenjualanSub = totalPajak > 0
+      ? `Omzet Rp ${omzetSebelumPajak.toLocaleString('id-ID')} + Pajak Rp ${totalPajak.toLocaleString('id-ID')}`
+      : `Omzet dari ${productSummaries.length} menu terjual`;
+    buildCard('A', 'B', 'TOTAL PENJUALAN', `Rp ${totalPenjualan.toLocaleString('id-ID')}`, totalPenjualanSub, 'FF1D4ED8', 'FFEFF6FF', 'FF1D4ED8');
     buildCard('C', 'D', 'TOTAL BILL', totalBills.toLocaleString('id-ID'), 'Jumlah struk / transaksi', 'FFC2410C', 'FFFFF7ED', 'FFC2410C');
     buildCard('E', 'F', 'RATA-RATA PER BILL', `Rp ${Math.round(rataRataPerBill).toLocaleString('id-ID')}`, `= ${itemsPerBill.toFixed(1)} item per bill`, 'FF15803D', 'FFF0FDF4', 'FF15803D');
     buildCard('G', 'H', 'ITEM TERJUAL', totalItemsTerjual.toLocaleString('id-ID'), 'Porsi / item (bukan jumlah bill)', 'FF7E22CE', 'FFFAF5FF', 'FF7E22CE');
@@ -23159,8 +23476,60 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
     hSortVal.alignment = { vertical: 'middle', horizontal: 'center' };
 
     wsDashboard.mergeCells('G8:H8');
-    wsDashboard.getCell('G8').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
+    const hTaxBox = wsDashboard.getCell('G8');
+    hTaxBox.value = 'RINGKASAN OMZET & PAJAK';
+    hTaxBox.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FFFFFFFF' } };
+    hTaxBox.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F766E' } };
+    hTaxBox.alignment = { vertical: 'middle', horizontal: 'center' };
     wsDashboard.getRow(8).height = 22;
+
+    // Right sidebar summary table in G9:H14 (beside Top 10 Products)
+    const taxBoxHeaders = [
+      { col: 'G', text: 'Komponen', align: 'left' },
+      { col: 'H', text: 'Nilai', align: 'right' }
+    ];
+    taxBoxHeaders.forEach(th => {
+      const c = wsDashboard.getCell(`${th.col}9`);
+      c.value = th.text;
+      c.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FFFFFFFF' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF334155' } };
+      c.alignment = { vertical: 'middle', horizontal: th.align as any };
+    });
+
+    const taxSummaryRows: Array<{ label: string; value: number | string; numFmt?: string; bold?: boolean; bg?: string; color?: string }> = [
+      { label: 'Omzet (Sebelum Pajak)', value: omzetSebelumPajak, numFmt: 'Rp #,##0', bg: 'FFFFFFFF' },
+      { label: 'Uang Pajak (PB1/PPN)', value: totalPajak, numFmt: 'Rp #,##0', bold: true, bg: 'FFFEF3C7', color: 'FF92400E' },
+      { label: 'Total Penerimaan', value: totalPenjualan, numFmt: 'Rp #,##0', bold: true, bg: 'FFEFF6FF', color: 'FF1D4ED8' },
+      { label: 'Bill Kena Pajak', value: `${taxedBillsCount.toLocaleString('id-ID')} / ${totalBills.toLocaleString('id-ID')}`, bg: 'FFF8FAFC' },
+      { label: 'Porsi Pajak', value: omzetSebelumPajak > 0 ? (totalPajak / omzetSebelumPajak) : 0, numFmt: '0.0%', bg: 'FFFFFFFF' }
+    ];
+    taxSummaryRows.forEach((tr, idx) => {
+      const rIdx = 10 + idx;
+      const gCell = wsDashboard.getCell(`G${rIdx}`);
+      const hCell = wsDashboard.getCell(`H${rIdx}`);
+      gCell.value = tr.label;
+      gCell.font = { name: 'Calibri', size: 9, bold: Boolean(tr.bold), color: { argb: tr.color || 'FF1E293B' } };
+      gCell.alignment = { vertical: 'middle', horizontal: 'left' };
+      gCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: tr.bg || 'FFFFFFFF' } };
+      gCell.border = borderThin;
+
+      hCell.value = tr.value;
+      if (tr.numFmt) hCell.numFmt = tr.numFmt;
+      hCell.font = { name: 'Calibri', size: 9, bold: Boolean(tr.bold), color: { argb: tr.color || 'FF1E293B' } };
+      hCell.alignment = { vertical: 'middle', horizontal: 'right' };
+      hCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: tr.bg || 'FFFFFFFF' } };
+      hCell.border = borderThin;
+    });
+
+    wsDashboard.mergeCells('G15:H16');
+    const taxNoteCell = wsDashboard.getCell('G15');
+    taxNoteCell.value = 'Uang Pajak (PB1/PPN) dipisahkan dari Omzet pada tabel Simulasi Gross Profit agar margin tidak terdistorsi pajak titipan.';
+    taxNoteCell.font = { name: 'Calibri', size: 8, italic: true, color: { argb: 'FF475569' } };
+    taxNoteCell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    taxNoteCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+    ['G15', 'H15', 'G16', 'H16'].forEach(addr => {
+      wsDashboard.getCell(addr).border = borderThin;
+    });
 
     const topHeaders = [
       { col: 'A', text: 'No', align: 'center' },
@@ -23190,7 +23559,7 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
       if (item) {
         sumTopQty += item.totalQty;
         sumTopRev += item.totalRevenue;
-        const share = totalPenjualan > 0 ? (item.totalRevenue / totalPenjualan) : 0;
+        const share = omzetSebelumPajak > 0 ? (item.totalRevenue / omzetSebelumPajak) : 0;
 
         wsDashboard.getCell(`A${rowIdx}`).value = i + 1;
         wsDashboard.getCell(`A${rowIdx}`).alignment = { horizontal: 'center' };
@@ -23246,7 +23615,7 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
     totalTopRevCell.alignment = { vertical: 'middle', horizontal: 'right' };
 
     const totalTopShareCell = wsDashboard.getCell('F20');
-    totalTopShareCell.value = totalPenjualan > 0 ? (sumTopRev / totalPenjualan) : 0;
+    totalTopShareCell.value = omzetSebelumPajak > 0 ? (sumTopRev / omzetSebelumPajak) : 0;
     totalTopShareCell.numFmt = '0.0%';
     totalTopShareCell.font = { name: 'Calibri', size: 9, bold: true };
     totalTopShareCell.alignment = { vertical: 'middle', horizontal: 'right' };
@@ -23313,10 +23682,10 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
     wsDashboard.getCell('H24').alignment = { horizontal: 'center' };
 
     // Row 25
-    wsDashboard.getCell('A25').value = 'Omzet';
-    wsDashboard.getCell('B25').value = totalPenjualan;
+    wsDashboard.getCell('A25').value = 'Omzet Net';
+    wsDashboard.getCell('B25').value = omzetSebelumPajak;
     wsDashboard.getCell('B25').numFmt = 'Rp #,##0';
-    wsDashboard.getCell('C25').value = totalPenjualan;
+    wsDashboard.getCell('C25').value = omzetSebelumPajak;
     wsDashboard.getCell('C25').numFmt = 'Rp #,##0';
     wsDashboard.getCell('D25').value = '-';
     wsDashboard.getCell('D25').alignment = { horizontal: 'center' };
@@ -23769,7 +24138,7 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
     wsDashboard.getRow(startCatRow).height = 22;
 
     const notes = [
-      `1) Apa ini? Gross profit = omzet - HPP. Laporan sistem menghitung Rp ${systemGrossProfit.toLocaleString('id-ID')} (margin ${(systemMargin * 100).toFixed(1)}%), tetapi ${invalidHppCount} dari ${productSummaries.length} menu (${(invalidHppRevenueShare * 100).toFixed(1)}% dari omzet) ber-HPP <= Rp100 per unit, kemungkinan belum diisi, sehingga margin sistem tampak terlalu tinggi.`,
+      `1) Apa ini? Gross profit = omzet bersih sebelum pajak (Rp ${omzetSebelumPajak.toLocaleString('id-ID')}; Uang Pajak PB1/PPN Rp ${totalPajak.toLocaleString('id-ID')} dipisahkan) - HPP. Laporan sistem menghitung Rp ${systemGrossProfit.toLocaleString('id-ID')} (margin ${(systemMargin * 100).toFixed(1)}%), tetapi ${invalidHppCount} dari ${productSummaries.length} menu (${(invalidHppRevenueShare * 100).toFixed(1)}% dari omzet) ber-HPP <= Rp100 per unit, kemungkinan belum diisi, sehingga margin sistem tampak terlalu tinggi.`,
       `2) Cara simulasi: untuk menu ber-HPP belum valid (HPP/unit <= Rp100), HPP diganti omzet × food cost % asumsi di tabel kuning (mis. Ayam 40%, Minuman 25%). Menu dengan HPP valid tetap memakai HPP riil.`,
       `3) Hasil: Total HPP simulasi menjadi Rp ${simulatedTotalHpp.toLocaleString('id-ID')} (selisih ${diffHpp >= 0 ? '+' : ''}${diffHpp.toLocaleString('id-ID')}), gross profit simulasi Rp ${simulatedGrossProfit.toLocaleString('id-ID')} dengan margin ${(simulatedMargin * 100).toFixed(1)}% (${Math.abs(diffMarginPt).toFixed(1)} poin lebih realistis dari laporan sistem).`,
       `4) Per bill: ${totalBills} bill, rata-rata omzet Rp ${Math.round(rataRataPerBill).toLocaleString('id-ID')} dan gross profit simulasi sekitar Rp ${Math.round(simulatedGpPerBill).toLocaleString('id-ID')} per bill (laporan sistem Rp ${Math.round(systemGpPerBill).toLocaleString('id-ID')}).`,
@@ -23799,6 +24168,8 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
       { header: 'Status', key: 'status', width: 15 },
       { header: 'Metode Pembayaran', key: 'paymentMethod', width: 20 },
       { header: 'No. Referensi / EDC', key: 'paymentReference', width: 22 },
+      { header: 'Subtotal (Sebelum Pajak)', key: 'subtotalExclTax', width: 22 },
+      { header: 'Pajak (PB1/PPN)', key: 'taxAmount', width: 18 },
       { header: 'Total Penjualan', key: 'totalAmount', width: 20 },
       { header: 'Catatan', key: 'notes', width: 30 }
     ];
@@ -23830,6 +24201,10 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
       const dateObj = new Date(sale.createdAt || sale.date);
       const timeStr = dateObj.toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 
+      const netSaleTotal = Number(sale.netTotalAmount !== undefined ? sale.netTotalAmount : sale.totalAmount || 0);
+      const effectiveTax = getEffectiveSaleTax(sale);
+      const subtotalExclTax = Math.max(0, netSaleTotal - effectiveTax);
+
       const row = worksheet1.addRow({
         date: new Date(sale.date).toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta' }),
         time: timeStr,
@@ -23840,9 +24215,13 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
           sale.status === 'PARTIALLY_RETURNED' ? 'Retur Sebagian' : 'Belum Bayar',
         paymentMethod: detectedMethod,
         paymentReference: refVal,
-        totalAmount: sale.netTotalAmount !== undefined ? sale.netTotalAmount : sale.totalAmount || 0,
+        subtotalExclTax,
+        taxAmount: effectiveTax,
+        totalAmount: netSaleTotal,
         notes: sale.notes || '-'
       });
+      row.getCell('subtotalExclTax').numFmt = '#,##0';
+      row.getCell('taxAmount').numFmt = '#,##0';
       row.getCell('totalAmount').numFmt = '#,##0';
     });
 
@@ -28566,7 +28945,7 @@ runAutoMigration().then(() => {
     initCleanupCron(); // Start the background cleanup job
     // Non-blocking one-time migration of legacy base64 company logos to Supabase Storage
     setTimeout(() => {
-      migrateBase64CompanyLogos(prisma).catch(() => {});
+      migrateBase64CompanyLogos(prisma).catch(() => { });
     }, 5000);
   });
 });
