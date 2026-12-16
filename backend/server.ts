@@ -19697,13 +19697,22 @@ app.post('/api/inventory/adjust', tenantMiddleware, async (req: Request, res: Re
       }
 
       // 6. Auto Jurnal Selisih Stok (Waste / Surplus) for 'ADJUST' type
-      if (type === 'ADJUST' && product.costPrice > 0) {
-        const stockDiff = quantity - product.stock;
-        if (stockDiff !== 0) {
-          const amount = Math.abs(stockDiff * product.costPrice);
-          const description = `Koreksi stok: ${product.name} dari ${product.stock} menjadi ${quantity}`;
+      // Hanya menghitung perubahan stok fisik di atas 0 agar reset stok minus (mis. -3.503.758 -> 0)
+      // tidak tercatat sebagai Pendapatan Surplus Stok semu di Laba Rugi.
+      if (type === 'ADJUST' && Number(product.costPrice) > 0) {
+        const oldStockNum = Number(product.stock) || 0;
+        const newStockNum = Number(quantity) || 0;
+        const effectiveOldStock = Math.max(0, oldStockNum);
+        const effectiveNewStock = Math.max(0, newStockNum);
+        const effectiveDiff = effectiveNewStock - effectiveOldStock;
 
-          if (stockDiff < 0) {
+        if (effectiveDiff !== 0) {
+          const amount = Math.abs(effectiveDiff * Number(product.costPrice));
+          const description = oldStockNum < 0 && effectiveDiff > 0
+            ? `Koreksi stok: ${product.name} dari ${oldStockNum} menjadi ${newStockNum} (surplus fisik +${effectiveDiff})`
+            : `Koreksi stok: ${product.name} dari ${oldStockNum} menjadi ${newStockNum}`;
+
+          if (effectiveDiff < 0) {
             // Waste -> Expense
             const catName = 'Penyusutan / Koreksi Stok (Waste)';
             let category: any = await tx.expenseCategory.findFirst({ where: { companyId: tenantId, name: catName } });
@@ -19725,7 +19734,7 @@ app.post('/api/inventory/adjust', tenantMiddleware, async (req: Request, res: Re
               }
             });
           } else {
-            // Surplus -> Income
+            // Surplus -> Income (hanya kelebihan stok fisik di atas 0)
             const catName = 'Surplus Stok / Koreksi Plus';
             let category: any = await tx.incomeCategory.findFirst({ where: { companyId: tenantId, name: catName } });
             if (!category) {
