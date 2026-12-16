@@ -45,6 +45,8 @@ model Company {
   secondaryColor          String?                   @default("#1E293B")
   lateGracePeriod         Int                       @default(0)
   workDaysPerMonth        Int                       @default(25)
+  mealAllowanceType       String                    @default("MONTHLY")
+  transportAllowanceType  String                    @default("MONTHLY")
   purchasedInsights       String[]                  @default([])
   addons                  String[]                  @default([])
   plan                    SubscriptionPlan          @default(STARTER)

@@ -211,6 +211,8 @@ const runAutoMigration = async () => {
     `ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "includeInPayroll" BOOLEAN NOT NULL DEFAULT true`,
     `ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "transportAllowance" DOUBLE PRECISION NOT NULL DEFAULT 0`,
     `ALTER TABLE "Payroll" ADD COLUMN IF NOT EXISTS "transportAllowance" DOUBLE PRECISION NOT NULL DEFAULT 0`,
+    `ALTER TABLE "Company" ADD COLUMN IF NOT EXISTS "mealAllowanceType" TEXT NOT NULL DEFAULT 'MONTHLY'`,
+    `ALTER TABLE "Company" ADD COLUMN IF NOT EXISTS "transportAllowanceType" TEXT NOT NULL DEFAULT 'MONTHLY'`,
     `CREATE TABLE IF NOT EXISTS "CustomerTransaction" (
       "id" SERIAL PRIMARY KEY,
       "companyId" INTEGER NOT NULL,
@@ -5375,8 +5377,17 @@ app.patch('/api/companies/my/payroll-settings', tenantMiddleware, async (req: Re
     const tenantId = (req as any).tenantId;
     const {
       lateDeductionRate, absenceDeductionType, absenceDeductionRate,
-      sickLeaveDeductionRate, workDaysPerMonth, lateGracePeriod
+      sickLeaveDeductionRate, workDaysPerMonth, lateGracePeriod,
+      mealAllowanceType, transportAllowanceType
     } = req.body;
+
+    const validAllowanceModes = ['MONTHLY', 'DAILY'];
+    const parsedMealType = validAllowanceModes.includes(String(mealAllowanceType || '').toUpperCase())
+      ? String(mealAllowanceType).toUpperCase()
+      : undefined;
+    const parsedTransportType = validAllowanceModes.includes(String(transportAllowanceType || '').toUpperCase())
+      ? String(transportAllowanceType).toUpperCase()
+      : undefined;
 
     const updatedCompany = await prisma.company.update({
       where: { id: tenantId },
@@ -5387,6 +5398,8 @@ app.patch('/api/companies/my/payroll-settings', tenantMiddleware, async (req: Re
         sickLeaveDeductionRate: isNaN(parseFloat(sickLeaveDeductionRate)) ? undefined : parseFloat(sickLeaveDeductionRate),
         workDaysPerMonth: isNaN(parseInt(workDaysPerMonth)) ? undefined : parseInt(workDaysPerMonth),
         lateGracePeriod: isNaN(parseInt(lateGracePeriod)) ? undefined : parseInt(lateGracePeriod),
+        mealAllowanceType: parsedMealType,
+        transportAllowanceType: parsedTransportType,
       }
     });
 
@@ -8351,6 +8364,8 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
     const absenceDeductionType = company?.absenceDeductionType || 'PRO_RATA';
     const absenceDeductionRate = company?.absenceDeductionRate || 0;
     const sickLeaveDeductionRate = company?.sickLeaveDeductionRate || 0;
+    const mealAllowanceType = (company as any)?.mealAllowanceType || 'MONTHLY';
+    const transportAllowanceType = (company as any)?.transportAllowanceType || 'MONTHLY';
 
     // === Logika Pro-rated ===
     // Parameter perusahaan: Hari Kerja Per Bulan & Grace Period
@@ -8625,8 +8640,17 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
       }
 
       // 6. Final Calculation
+      // Mode Uang Makan & Transport: MONTHLY (flat) atau DAILY (tarif x hari hadir; exempt menggunakan activeWorkingDays)
+      const dailyAllowanceDays = isExempt ? activeWorkingDays : attendanceCount;
+      const effectiveMealAllowance = mealAllowanceType === 'DAILY'
+        ? Math.round((user.mealAllowance || 0) * dailyAllowanceDays)
+        : (user.mealAllowance || 0);
+      const effectiveTransportAllowance = transportAllowanceType === 'DAILY'
+        ? Math.round((user.transportAllowance || 0) * dailyAllowanceDays)
+        : (user.transportAllowance || 0);
+
       // Gaji Bersih = (Pendapatan Kotor) - (Potongan Absensi + Pinjaman + BPJS Karyawan + PPh 21 + Potongan Sakit)
-      const totalEarnings = (user.basicSalary + (user.allowance || 0) + (user.mealAllowance || 0) + (user.transportAllowance || 0) + overtimePay + reimbursementPay + bonusPayTotal);
+      const totalEarnings = (user.basicSalary + (user.allowance || 0) + effectiveMealAllowance + effectiveTransportAllowance + overtimePay + reimbursementPay + bonusPayTotal);
       const totalDeductionsAll = totalDeductions + loanDeduction + bpjs.employeeDeduction + pph21 + finalSickLeaveDeduction;
 
       const netSalary = totalEarnings - totalDeductionsAll;
@@ -8636,8 +8660,8 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
         data: {
           basicSalary: user.basicSalary,
           allowance: user.allowance || 0,
-          mealAllowance: user.mealAllowance || 0,
-          transportAllowance: user.transportAllowance || 0,
+          mealAllowance: effectiveMealAllowance,
+          transportAllowance: effectiveTransportAllowance,
           attendanceCount,
           lateCount,
           deductions: totalDeductions,
@@ -13188,7 +13212,7 @@ async function computeLaborProjection(
   const [company, sales, payrolls, expenses, activePayrollUsers, currentMonthOvertimes, currentMonthBonuses] = await Promise.all([
     prisma.company.findUnique({
       where: { id: tenantId },
-      select: { name: true, workDaysPerMonth: true }
+      select: { name: true, workDaysPerMonth: true, mealAllowanceType: true, transportAllowanceType: true }
     }),
     prisma.sale.findMany({
       where: {
@@ -13352,12 +13376,18 @@ async function computeLaborProjection(
   }
 
   // 4. Compute Active Monthly Baseline Labor Cost (active payroll-included employees)
+  const stdWorkDaysForProjection = (Number(company?.workDaysPerMonth) || 0) > 0 ? Number(company!.workDaysPerMonth) : 26;
+  const mealAllowanceMode = (company as any)?.mealAllowanceType || 'MONTHLY';
+  const transportAllowanceMode = (company as any)?.transportAllowanceType || 'MONTHLY';
+
   let monthlyBaselineLaborCost = 0;
   for (const u of activePayrollUsers) {
     const basic = Number(u.basicSalary) || 0;
     const allowance = Number(u.allowance) || 0;
-    const meal = Number(u.mealAllowance) || 0;
-    const transport = Number(u.transportAllowance) || 0;
+    const rawMeal = Number(u.mealAllowance) || 0;
+    const rawTransport = Number(u.transportAllowance) || 0;
+    const meal = mealAllowanceMode === 'DAILY' ? rawMeal * stdWorkDaysForProjection : rawMeal;
+    const transport = transportAllowanceMode === 'DAILY' ? rawTransport * stdWorkDaysForProjection : rawTransport;
     const bpjs = calculateBPJS(basic, allowance, {
       kesehatan: Boolean(u.bpjsKesehatan),
       ketenagakerjaan: Boolean(u.bpjsKetenagakerjaan)

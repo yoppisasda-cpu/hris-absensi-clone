@@ -87,19 +87,27 @@ export default function EmployeesPage() {
 
     const [availableShifts, setAvailableShifts] = useState<Shift[]>([]);
     const [availableBranches, setAvailableBranches] = useState<Branch[]>([]);
+    const [allowanceMode, setAllowanceMode] = useState<{ meal: string; transport: string }>({ meal: 'MONTHLY', transport: 'MONTHLY' });
     const [userRole, setUserRole] = useState('EMPLOYEE');
     const [isMounted, setIsMounted] = useState(false);
 
     const fetchUsers = async () => {
         try {
-            const [usersRes, shiftsRes, branchesRes] = await Promise.all([
+            const [usersRes, shiftsRes, branchesRes, companyRes] = await Promise.all([
                 api.get('/users', { params: { status: activeTab } }),
                 api.get('/shifts'),
-                api.get('/branches')
+                api.get('/branches'),
+                api.get('/companies/my').catch(() => null)
             ]);
             setUsers(usersRes.data);
             setAvailableShifts(shiftsRes.data);
             setAvailableBranches(branchesRes.data);
+            if (companyRes?.data) {
+                setAllowanceMode({
+                    meal: companyRes.data.mealAllowanceType || 'MONTHLY',
+                    transport: companyRes.data.transportAllowanceType || 'MONTHLY'
+                });
+            }
         } catch (err) {
             setError('Gagal mengambil data sistem. Pastikan backend server menyala.');
             console.error(err);
@@ -520,8 +528,8 @@ export default function EmployeesPage() {
                                                 <span className="text-sm font-bold text-white">Rp {(user.basicSalary || 0).toLocaleString('id-ID')}</span>
                                                 <div className="flex flex-col text-[10px] items-center">
                                                     <span className="text-green-500">Tj: Rp {(user.allowance || 0).toLocaleString('id-ID')}</span>
-                                                    <span className="text-orange-400">Mkn: Rp {(user.mealAllowance || 0).toLocaleString('id-ID')}</span>
-                                                    <span className="text-sky-400">Trns: Rp {(user.transportAllowance || 0).toLocaleString('id-ID')}</span>
+                                                    <span className="text-orange-400">Mkn: Rp {(user.mealAllowance || 0).toLocaleString('id-ID')}{allowanceMode.meal === 'DAILY' ? '/hr' : '/bln'}</span>
+                                                    <span className="text-sky-400">Trns: Rp {(user.transportAllowance || 0).toLocaleString('id-ID')}{allowanceMode.transport === 'DAILY' ? '/hr' : '/bln'}</span>
                                                 </div>
                                                 {user.includeInPayroll === false ? (
                                                     <span
@@ -787,14 +795,18 @@ export default function EmployeesPage() {
                                         </div>
                                     </div>
                                     <div>
-                                        <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 italic">Uang Makan</label>
+                                        <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 italic">
+                                            Uang Makan ({allowanceMode.meal === 'DAILY' ? '/ Hari' : '/ Bulan'})
+                                        </label>
                                         <div className="relative">
                                             <span className="absolute left-4 top-1/2 -translate-y-1/2 text-sm font-black text-indigo-400">Rp</span>
                                             <input type="number" value={formData.mealAllowance || ''} onChange={e => setFormData({ ...formData, mealAllowance: parseFloat(e.target.value) || 0 })} className="w-full bg-white border border-slate-300 rounded-xl py-3 pl-12 pr-4 text-sm text-slate-950 focus:ring-1 focus:ring-indigo-500 outline-none transition-all" placeholder="0" />
                                         </div>
                                     </div>
                                     <div>
-                                        <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 italic">Uang Transport</label>
+                                        <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-2 italic">
+                                            Uang Transport ({allowanceMode.transport === 'DAILY' ? '/ Hari' : '/ Bulan'})
+                                        </label>
                                         <div className="relative">
                                             <span className="absolute left-4 top-1/2 -translate-y-1/2 text-sm font-black text-sky-500">Rp</span>
                                             <input type="number" value={formData.transportAllowance || ''} onChange={e => setFormData({ ...formData, transportAllowance: parseFloat(e.target.value) || 0 })} className="w-full bg-white border border-slate-300 rounded-xl py-3 pl-12 pr-4 text-sm text-slate-950 focus:ring-1 focus:ring-sky-500 outline-none transition-all" placeholder="0" />

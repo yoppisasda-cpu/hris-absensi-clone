@@ -27,6 +27,8 @@ interface Company {
     photoRetentionDays?: number;
     workDaysPerMonth?: number;
     lateGracePeriod?: number;
+    mealAllowanceType?: string;
+    transportAllowanceType?: string;
     waApiKey?: string | null;
     waGatewayUrl?: string | null;
     waProspectTemplate?: string | null;
@@ -109,7 +111,9 @@ export default function CompanyProfilePage() {
         absenceDeductionRate: '0',
         sickLeaveDeductionRate: '0',
         workDaysPerMonth: '25',
-        lateGracePeriod: '0'
+        lateGracePeriod: '0',
+        mealAllowanceType: 'MONTHLY',
+        transportAllowanceType: 'MONTHLY'
     });
     const [isSavingPayroll, setIsSavingPayroll] = useState(false);
     const [userRole, setUserRole] = useState<string | null>(null);
@@ -186,7 +190,9 @@ export default function CompanyProfilePage() {
                 absenceDeductionRate: response.data.absenceDeductionRate?.toString() || '0',
                 sickLeaveDeductionRate: response.data.sickLeaveDeductionRate?.toString() || '0',
                 workDaysPerMonth: response.data.workDaysPerMonth?.toString() || '25',
-                lateGracePeriod: response.data.lateGracePeriod?.toString() || '0'
+                lateGracePeriod: response.data.lateGracePeriod?.toString() || '0',
+                mealAllowanceType: response.data.mealAllowanceType || 'MONTHLY',
+                transportAllowanceType: response.data.transportAllowanceType || 'MONTHLY'
             });
         } catch (err) {
             console.error(err);
@@ -281,7 +287,9 @@ export default function CompanyProfilePage() {
                 absenceDeductionRate: parseFloat(payrollData.absenceDeductionRate),
                 sickLeaveDeductionRate: parseFloat(payrollData.sickLeaveDeductionRate),
                 workDaysPerMonth: parseInt(payrollData.workDaysPerMonth, 10),
-                lateGracePeriod: parseInt(payrollData.lateGracePeriod, 10)
+                lateGracePeriod: parseInt(payrollData.lateGracePeriod, 10),
+                mealAllowanceType: payrollData.mealAllowanceType,
+                transportAllowanceType: payrollData.transportAllowanceType
             });
             setMessage({ type: 'success', text: 'Aturan potongan gaji berhasil diperbarui!' });
             fetchCompany();
@@ -1368,6 +1376,32 @@ export default function CompanyProfilePage() {
                                             <span className="absolute right-4 top-3.5 text-slate-500 font-bold text-xs uppercase">Menit</span>
                                         </div>
                                         <p className="mt-1.5 text-[10px] text-slate-500 italic">Karyawan tidak dianggap telat jika masuk dalam rentang menit ini.</p>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Mode Uang Makan</label>
+                                        <select
+                                            value={payrollData.mealAllowanceType}
+                                            onChange={e => setPayrollData({ ...payrollData, mealAllowanceType: e.target.value })}
+                                            className="w-full rounded-xl bg-slate-800 border border-slate-700 py-3.5 px-4 text-sm font-black text-white focus:ring-4 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all appearance-none cursor-pointer"
+                                        >
+                                            <option value="MONTHLY">📅 BULANAN (FLAT PER BULAN)</option>
+                                            <option value="DAILY">📆 HARIAN (TARIF × HARI HADIR)</option>
+                                        </select>
+                                        <p className="mt-1.5 text-[10px] text-slate-500 italic">Mode Harian mengalikan tarif uang makan karyawan dengan jumlah hari hadir (dan Hari Kerja Standar di Proyeksi Labor Cost).</p>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Mode Uang Transport</label>
+                                        <select
+                                            value={payrollData.transportAllowanceType}
+                                            onChange={e => setPayrollData({ ...payrollData, transportAllowanceType: e.target.value })}
+                                            className="w-full rounded-xl bg-slate-800 border border-slate-700 py-3.5 px-4 text-sm font-black text-white focus:ring-4 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all appearance-none cursor-pointer"
+                                        >
+                                            <option value="MONTHLY">📅 BULANAN (FLAT PER BULAN)</option>
+                                            <option value="DAILY">📆 HARIAN (TARIF × HARI HADIR)</option>
+                                        </select>
+                                        <p className="mt-1.5 text-[10px] text-slate-500 italic">Mode Harian mengalikan tarif transport karyawan dengan jumlah hari hadir (tidak masuk = tidak dapat transport hari itu).</p>
                                     </div>
                                 </div>
 
