@@ -8703,8 +8703,46 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
 
     const monthStr = String(month).padStart(2, '0');
     const lastDayOfMonth = new Date(year, month, 0).getDate();
-    const startDate = new Date(`${year}-${monthStr}-01T00:00:00+07:00`);
-    const endDate = new Date(`${year}-${monthStr}-${String(lastDayOfMonth).padStart(2, '0')}T23:59:59.999+07:00`);
+    const toWibDateStr = (dt: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(dt);
+    const parseWibCalendarDate = (s: string): Date | null => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+      const d = new Date(`${s}T00:00:00+07:00`);
+      if (Number.isNaN(d.getTime()) || toWibDateStr(d) !== s) return null;
+      return d;
+    };
+
+    const rawStartDate = req.body.startDate;
+    const rawEndDate = req.body.endDate;
+    const hasCustomStart = rawStartDate !== undefined && rawStartDate !== null && !(typeof rawStartDate === 'string' && rawStartDate.trim() === '');
+    const hasCustomEnd = rawEndDate !== undefined && rawEndDate !== null && !(typeof rawEndDate === 'string' && rawEndDate.trim() === '');
+
+    let firstDayStr = `${year}-${monthStr}-01`;
+    let lastDayStr = `${year}-${monthStr}-${String(lastDayOfMonth).padStart(2, '0')}`;
+
+    if (hasCustomStart || hasCustomEnd) {
+      if (!hasCustomStart || !hasCustomEnd || typeof rawStartDate !== 'string' || typeof rawEndDate !== 'string') {
+        return res.status(400).json({ error: 'Tanggal mulai dan tanggal selesai cut-off wajib diisi bersamaan (format YYYY-MM-DD).' });
+      }
+      const startStr = rawStartDate.trim();
+      const endStr = rawEndDate.trim();
+      const parsedStart = parseWibCalendarDate(startStr);
+      const parsedEnd = parseWibCalendarDate(endStr);
+      if (!parsedStart || !parsedEnd) {
+        return res.status(400).json({ error: 'Format tanggal cut-off tidak valid (gunakan YYYY-MM-DD).' });
+      }
+      if (startStr > endStr) {
+        return res.status(400).json({ error: 'Tanggal mulai cut-off tidak boleh lebih besar dari tanggal selesai.' });
+      }
+      const spanDays = Math.round((parsedEnd.getTime() - parsedStart.getTime()) / (24 * 60 * 60 * 1000)) + 1;
+      if (spanDays > 62) {
+        return res.status(400).json({ error: 'Rentang tanggal cut-off gaji maksimal 62 hari.' });
+      }
+      firstDayStr = startStr;
+      lastDayStr = endStr;
+    }
+
+    const startDate = new Date(`${firstDayStr}T00:00:00+07:00`);
+    const endDate = new Date(`${lastDayStr}T23:59:59.999+07:00`);
 
     const LATE_RATE = company?.lateDeductionRate || 50000;
     const absenceDeductionType = company?.absenceDeductionType || 'PRO_RATA';
@@ -8718,21 +8756,24 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
     const stdWorkDays = company?.workDaysPerMonth || 0;
     const lateGracePeriod = company?.lateGracePeriod || 0;
 
-    // Hitung total hari kerja (Senin-Jumat) dalam bulan ini secara kalender murni (bebas pergeseran timezone)
+    // Hitung total hari kerja (Senin-Jumat) dalam rentang [firstDayStr, lastDayStr] secara kalender murni (bebas pergeseran timezone)
     let totalWeekdays = 0;
-    for (let day = 1; day <= lastDayOfMonth; day++) {
-      const dow = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
-      if (dow !== 0 && dow !== 6) totalWeekdays++;
+    {
+      const [sy, sm, sd] = firstDayStr.split('-').map(Number);
+      const [ey, em, ed] = lastDayStr.split('-').map(Number);
+      const endUtc = Date.UTC(ey, em - 1, ed);
+      for (let cur = Date.UTC(sy, sm - 1, sd); cur <= endUtc; cur += 24 * 60 * 60 * 1000) {
+        const dow = new Date(cur).getUTCDay();
+        if (dow !== 0 && dow !== 6) totalWeekdays++;
+      }
     }
 
-    // Ambil hari libur nasional bulan ini
+    // Ambil hari libur nasional dalam rentang (buffer 1 hari untuk keamanan konversi UTC/WIB)
+    const bufferStartDate = new Date(startDate.getTime() - 24 * 60 * 60 * 1000);
+    const bufferEndDate = new Date(endDate.getTime() + 24 * 60 * 60 * 1000);
     const holidays = await prisma.holiday.findMany({
-      where: { companyId: tenantId, date: { gte: startDate, lte: endDate } }
+      where: { companyId: tenantId, date: { gte: bufferStartDate, lte: bufferEndDate } }
     });
-
-    const toWibDateStr = (dt: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(dt);
-    const firstDayStr = `${year}-${monthStr}-01`;
-    const lastDayStr = `${year}-${monthStr}-${String(lastDayOfMonth).padStart(2, '0')}`;
 
     // Kurangi hari libur yang jatuh pada weekday (berdasarkan tanggal kalender WIB)
     const holidayDateSet = new Set<string>();
@@ -8751,7 +8792,12 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
     const activeWorkingDays = stdWorkDays > 0 ? stdWorkDays : Math.max(1, totalWeekdays - holidayWeekdays);
 
     if (users.length === 0) {
-      return res.json({ message: 'Berhasil men-generate 0 data gaji.', payrolls: [] });
+      return res.json({
+        message: `Berhasil men-generate 0 data gaji (periode data ${firstDayStr} s/d ${lastDayStr}).`,
+        periodStart: firstDayStr,
+        periodEnd: lastDayStr,
+        payrolls: []
+      });
     }
 
     const userIds: number[] = users.map((u: any) => u.id);
@@ -8771,7 +8817,7 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
         select: { userId: true, status: true, clockIn: true }
       }),
       prisma.leaveRequest.findMany({
-        where: { companyId: tenantId, userId: { in: userIds }, status: 'APPROVED', startDate: { lte: endDate }, endDate: { gte: startDate } }
+        where: { companyId: tenantId, userId: { in: userIds }, status: 'APPROVED', startDate: { lte: bufferEndDate }, endDate: { gte: bufferStartDate } }
       }),
       prisma.overtimeRequest.findMany({
         where: { companyId: tenantId, userId: { in: userIds }, status: 'APPROVED', date: { gte: startDate, lte: endDate } },
@@ -9052,7 +9098,12 @@ app.post('/api/payroll/generate', tenantMiddleware, async (req: Request, res: Re
       results.push(...chunkResults);
     }
 
-    res.json({ message: `Berhasil men-generate ${results.length} data gaji.`, payrolls: results });
+    res.json({
+      message: `Berhasil men-generate ${results.length} data gaji (periode data ${firstDayStr} s/d ${lastDayStr}).`,
+      periodStart: firstDayStr,
+      periodEnd: lastDayStr,
+      payrolls: results
+    });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: 'Gagal men-generate penggajian.' });

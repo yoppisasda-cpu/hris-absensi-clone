@@ -64,6 +64,34 @@ export default function PayrollPage() {
     const [selectedBranch, setSelectedBranch] = useState<string>('all');
     const [accounts, setAccounts] = useState<{ id: number; name: string; type: string; bankName?: string | null; balance: number }[]>([]);
 
+    // Modal Generate Payroll (Rentang Cut-Off Custom)
+    const [isGenerateModalOpen, setIsGenerateModalOpen] = useState(false);
+    const [genStartDate, setGenStartDate] = useState('');
+    const [genEndDate, setGenEndDate] = useState('');
+
+    const MONTH_NAMES_ID = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+
+    const computeCutoffRange = (month: number, year: number, cutoffDay: number) => {
+        const pad = (n: number) => String(n).padStart(2, '0');
+        if (cutoffDay <= 0) {
+            const lastDay = new Date(year, month, 0).getDate();
+            return {
+                start: `${year}-${pad(month)}-01`,
+                end: `${year}-${pad(month)}-${pad(lastDay)}`
+            };
+        }
+        const prevMonth = month === 1 ? 12 : month - 1;
+        const prevYear = month === 1 ? year - 1 : year;
+        const prevMonthLastDay = new Date(prevYear, prevMonth, 0).getDate();
+        const currMonthLastDay = new Date(year, month, 0).getDate();
+        const startDay = Math.min(cutoffDay + 1, prevMonthLastDay);
+        const endDay = Math.min(cutoffDay, currMonthLastDay);
+        return {
+            start: `${prevYear}-${pad(prevMonth)}-${pad(startDay)}`,
+            end: `${year}-${pad(month)}-${pad(endDay)}`
+        };
+    };
+
     // Modal Bayar Gaji (Pilih Rekening & Tanggal)
     const [payingPayroll, setPayingPayroll] = useState<PayrollRecord | null>(null);
     const [payAccountId, setPayAccountId] = useState<string>('');
@@ -117,18 +145,38 @@ export default function PayrollPage() {
         fetchInitialData();
     }, [selectedMonth, selectedYear, selectedBranch]);
 
-    const handleGenerate = async () => {
+    const handleGenerate = () => {
         if (isFinanceOnly) {
             setIsManualModalOpen(true);
             return;
         }
+        const def = computeCutoffRange(selectedMonth, selectedYear, 0);
+        setGenStartDate(def.start);
+        setGenEndDate(def.end);
+        setIsGenerateModalOpen(true);
+    };
 
-        if (!confirm(`Hitung ulang gaji untuk Periode ${selectedMonth}/${selectedYear}?`)) return;
+    const handleConfirmGenerate = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!genStartDate || !genEndDate) {
+            alert('Tanggal mulai dan tanggal selesai cut-off wajib diisi.');
+            return;
+        }
+        if (genStartDate > genEndDate) {
+            alert('Tanggal mulai cut-off tidak boleh lebih besar dari tanggal selesai.');
+            return;
+        }
 
         setIsGenerating(true);
         try {
-            await api.post('/payroll/generate', { month: selectedMonth, year: selectedYear });
-            alert('Kalkulasi Gaji Berhasil!');
+            const res = await api.post('/payroll/generate', {
+                month: selectedMonth,
+                year: selectedYear,
+                startDate: genStartDate,
+                endDate: genEndDate
+            });
+            setIsGenerateModalOpen(false);
+            alert(res.data?.message || 'Kalkulasi Gaji Berhasil!');
             fetchInitialData();
         } catch (err: any) {
             alert('Gagal generate payroll: ' + (err.response?.data?.error || 'Kesalahan Server'));
@@ -244,7 +292,7 @@ export default function PayrollPage() {
                         onChange={(e) => setSelectedMonth(parseInt(e.target.value))}
                         className="rounded-xl border border-slate-700 bg-slate-950 text-indigo-400 font-black italic uppercase text-xs px-4 py-2.5 focus:outline-none focus:ring-1 focus:ring-indigo-500 transition-all cursor-pointer"
                     >
-                        {['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'].map((monthName, i) => (
+                        {MONTH_NAMES_ID.map((monthName, i) => (
                             <option key={i + 1} value={i + 1}>{monthName}</option>
                         ))}
                     </select>
@@ -253,8 +301,9 @@ export default function PayrollPage() {
                         onChange={(e) => setSelectedYear(parseInt(e.target.value))}
                         className="rounded-xl border border-slate-700 bg-slate-950 text-indigo-400 font-black italic uppercase text-xs px-4 py-2.5 focus:outline-none focus:ring-1 focus:ring-indigo-500 transition-all cursor-pointer"
                     >
-                        <option value={2025}>2025</option>
-                        <option value={2026}>2026</option>
+                        {[now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1].map((y) => (
+                            <option key={y} value={y}>{y}</option>
+                        ))}
                     </select>
 
                     <select
@@ -582,6 +631,145 @@ export default function PayrollPage() {
                                         {isPaying ? 'Memproses...' : 'Bayar Gaji'}
                                     </button>
                                 </div>
+                            </form>
+                        </div>
+                    </div>
+                );
+            })()}
+
+            {/* MODAL GENERATE PAYROLL (PILIH RENTANG CUT-OFF) */}
+            {isGenerateModalOpen && (() => {
+                const startMs = genStartDate ? new Date(`${genStartDate}T00:00:00+07:00`).getTime() : NaN;
+                const endMs = genEndDate ? new Date(`${genEndDate}T00:00:00+07:00`).getTime() : NaN;
+                const totalDays = (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs >= startMs)
+                    ? Math.round((endMs - startMs) / (24 * 60 * 60 * 1000)) + 1
+                    : 0;
+                const presets = [
+                    { label: '1 – Akhir Bulan', day: 0 },
+                    { label: 'Cut-Off Tgl 25', day: 25 },
+                    { label: 'Cut-Off Tgl 20', day: 20 },
+                    { label: 'Cut-Off Tgl 15', day: 15 },
+                ];
+                return (
+                    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-[#050505]/80 backdrop-blur-xl animate-in fade-in duration-200">
+                        <div className="bg-slate-900 rounded-[28px] border border-slate-700 shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200">
+                            <div className="px-6 py-5 border-b border-white/5 flex items-center justify-between bg-slate-950/60">
+                                <div>
+                                    <h2 className="text-xs font-black uppercase tracking-[0.2em] text-indigo-400 italic">Hitung Gaji (Cut-Off)</h2>
+                                    <p className="text-[11px] font-bold text-slate-400 mt-1">
+                                        Periode Slip: {MONTH_NAMES_ID[selectedMonth - 1]} {selectedYear}
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    disabled={isGenerating}
+                                    onClick={() => setIsGenerateModalOpen(false)}
+                                    className="h-8 w-8 rounded-xl bg-white/5 hover:bg-white/10 flex items-center justify-center border border-white/5 text-slate-400 hover:text-white transition-all"
+                                >
+                                    <X className="h-4 w-4" />
+                                </button>
+                            </div>
+
+                            <form onSubmit={handleConfirmGenerate} className="p-6 space-y-5">
+                                <div>
+                                    <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">
+                                        Preset Cepat Cut-Off
+                                    </label>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        {presets.map((preset) => {
+                                            const range = computeCutoffRange(selectedMonth, selectedYear, preset.day);
+                                            const isActive = genStartDate === range.start && genEndDate === range.end;
+                                            return (
+                                                <button
+                                                    key={preset.day}
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setGenStartDate(range.start);
+                                                        setGenEndDate(range.end);
+                                                    }}
+                                                    className={`px-3 py-2 rounded-xl text-[11px] font-bold border transition-all text-left ${isActive
+                                                        ? 'bg-indigo-600/20 border-indigo-500 text-indigo-300'
+                                                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                                                        }`}
+                                                >
+                                                    <div>{preset.label}</div>
+                                                    <div className="text-[10px] font-medium text-slate-500 mt-0.5">{range.start} s/d {range.end}</div>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+
+                                <div className="grid grid-cols-2 gap-3">
+                                    <div>
+                                        <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">
+                                            Tanggal Mulai
+                                        </label>
+                                        <input
+                                            type="date"
+                                            required
+                                            value={genStartDate}
+                                            onChange={(e) => {
+                                                const val = e.target.value;
+                                                setGenStartDate(val);
+                                                if (val && genEndDate && val > genEndDate) {
+                                                    setGenEndDate(val);
+                                                }
+                                            }}
+                                            className="w-full bg-slate-950 border border-slate-700 rounded-xl py-2.5 px-3 text-sm font-bold text-white focus:ring-1 focus:ring-indigo-500 outline-none transition-all"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">
+                                            Tanggal Selesai
+                                        </label>
+                                        <input
+                                            type="date"
+                                            required
+                                            value={genEndDate}
+                                            onChange={(e) => {
+                                                const val = e.target.value;
+                                                setGenEndDate(val);
+                                                if (val && genStartDate && val < genStartDate) {
+                                                    setGenStartDate(val);
+                                                }
+                                            }}
+                                            className="w-full bg-slate-950 border border-slate-700 rounded-xl py-2.5 px-3 text-sm font-bold text-white focus:ring-1 focus:ring-indigo-500 outline-none transition-all"
+                                        />
+                                    </div>
+                                </div>
+
+                                <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-3.5 py-3 text-[11px] text-slate-300 space-y-1">
+                                    <div className="font-bold text-indigo-300">
+                                        Rentang data: {totalDays > 0 ? `${totalDays} hari kalender` : '-'}
+                                    </div>
+                                    <p className="text-slate-400 leading-relaxed">
+                                        Absensi, cuti/sakit, lembur, klaim reimbursement, dan hari libur akan ditarik dari <strong className="text-white">{genStartDate || '-'}</strong> s/d <strong className="text-white">{genEndDate || '-'}</strong>. Slip yang sudah berstatus <strong className="text-emerald-400">PAID</strong> tidak akan tertimpa.
+                                    </p>
+                                </div>
+
+                                <div className="pt-3 flex gap-3 border-t border-white/5">
+                                    <button
+                                        type="button"
+                                        disabled={isGenerating}
+                                        onClick={() => setIsGenerateModalOpen(false)}
+                                        className="flex-1 px-5 py-2.5 bg-white/5 border border-white/10 rounded-xl text-xs font-black uppercase tracking-widest text-slate-400 hover:text-white transition-all"
+                                    >
+                                        Batal
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={isGenerating || !genStartDate || !genEndDate || totalDays === 0 || totalDays > 62}
+                                        className="flex-1 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-black uppercase tracking-widest transition-all flex items-center justify-center gap-2 shadow-lg shadow-indigo-500/20 disabled:opacity-50 active:scale-95"
+                                    >
+                                        {isGenerating ? 'Menghitung...' : 'Hitung Gaji'}
+                                    </button>
+                                </div>
+                                {totalDays > 62 && (
+                                    <p className="text-[11px] font-bold text-red-400 text-center">
+                                        Rentang tanggal cut-off maksimal 62 hari.
+                                    </p>
+                                )}
                             </form>
                         </div>
                     </div>
