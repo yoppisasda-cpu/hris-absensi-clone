@@ -46,8 +46,14 @@ export default function AttendancePage() {
     const [searchQuery, setSearchQuery] = useState('');
     const [selectedPhoto, setSelectedPhoto] = useState<{ url: string, title: string } | null>(null);
     const [selectedDate, setSelectedDate] = useState<string>(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date()));
-    const [exportMonth, setExportMonth] = useState<string>(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date()).substring(0, 7));
-    const [isExportingMonth, setIsExportingMonth] = useState(false);
+    const [exportStartDate, setExportStartDate] = useState<string>(() => {
+        const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
+        return `${today.substring(0, 7)}-01`;
+    });
+    const [exportEndDate, setExportEndDate] = useState<string>(() =>
+        new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date())
+    );
+    const [isExportingRange, setIsExportingRange] = useState(false);
     const [isExportingDaily, setIsExportingDaily] = useState(false);
 
     // Manual / Edit Attendance Modal State
@@ -304,39 +310,44 @@ export default function AttendancePage() {
         }
     };
 
-    const handleExportMonthly = async () => {
-        if (!exportMonth || isExportingMonth) return;
+    const handleExportRange = async () => {
+        if (!exportStartDate || !exportEndDate || isExportingRange) return;
+        if (exportStartDate > exportEndDate) {
+            alert('Tanggal mulai tidak boleh lebih besar dari tanggal selesai.');
+            return;
+        }
         try {
-            setIsExportingMonth(true);
-            const response = await api.get(`/attendance?month=${exportMonth}&includeLeaves=true`);
-            const monthlyData: Attendance[] = response.data || [];
-            
-            if (monthlyData.length === 0) {
-                alert('Tidak ada data absensi atau cuti di bulan ini.');
+            setIsExportingRange(true);
+            const response = await api.get(`/attendance?startDate=${exportStartDate}&endDate=${exportEndDate}&includeLeaves=true`);
+            const rangeData: Attendance[] = response.data || [];
+
+            if (rangeData.length === 0) {
+                alert(`Tidak ada data absensi atau cuti pada periode ${exportStartDate} s/d ${exportEndDate}.`);
                 return;
             }
 
             // Urutkan data berdasarkan: Nama Karyawan (A-Z), lalu Tanggal (Lama -> Baru)
-            monthlyData.sort((a, b) => {
+            rangeData.sort((a, b) => {
                 const nameCmp = (a.user?.name || '').toLowerCase().localeCompare((b.user?.name || '').toLowerCase());
                 if (nameCmp !== 0) return nameCmp;
                 return new Date(a.clockIn).getTime() - new Date(b.clockIn).getTime();
             });
 
-            const exportData = monthlyData.map(mapAttendanceToExcelRow);
+            const exportData = rangeData.map(mapAttendanceToExcelRow);
 
             const worksheet = XLSX.utils.json_to_sheet(exportData);
             worksheet['!cols'] = attendanceExcelColWidths;
 
             const workbook = XLSX.utils.book_new();
-            XLSX.utils.book_append_sheet(workbook, worksheet, `Absensi_${exportMonth}`);
+            const sheetName = `Absensi_${exportStartDate.slice(2)}_${exportEndDate.slice(2)}`;
+            XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
 
-            XLSX.writeFile(workbook, `Laporan_Absensi_Bulanan_${exportMonth}.xlsx`);
-        } catch (err) {
+            XLSX.writeFile(workbook, `Laporan_Absensi_${exportStartDate}_sd_${exportEndDate}.xlsx`);
+        } catch (err: any) {
             console.error(err);
-            alert('Gagal mengekspor data bulanan.');
+            alert(err?.response?.data?.error || 'Gagal mengekspor data periode.');
         } finally {
-            setIsExportingMonth(false);
+            setIsExportingRange(false);
         }
     };
 
@@ -386,7 +397,7 @@ export default function AttendancePage() {
                     </h1>
                     <p className="text-sm text-slate-400 mt-1">Rekapitulasi log kehadiran karyawan (GPS & Wajah).</p>
                 </div>
-                <div className="flex flex-col sm:flex-row gap-3 w-full sm:w-auto">
+                <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto sm:justify-end">
                     {/* Date Picker dengan navigasi hari */}
                     <div className="flex items-center gap-1 bg-slate-900/50 border border-slate-700 rounded-lg px-2 py-1.5">
                         <button
@@ -418,14 +429,14 @@ export default function AttendancePage() {
                             className="ml-1 text-[10px] font-bold uppercase tracking-widest text-indigo-400 hover:text-indigo-300 transition px-2 py-1 rounded-lg hover:bg-indigo-500/10"
                         >Hari ini</button>
                     </div>
-                    <div className="relative flex-grow">
+                    <div className="relative w-full sm:w-64">
                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500" />
                         <input
                             type="text"
                             placeholder="Cari nama atau email..."
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
-                            className="w-full sm:w-64 pl-10 pr-4 py-2 text-sm bg-white border border-slate-300 text-slate-950 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all placeholder:text-slate-400"
+                            className="w-full pl-10 pr-4 py-2 text-sm bg-white border border-slate-300 text-slate-950 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all placeholder:text-slate-400"
                         />
                     </div>
                     <button
@@ -443,24 +454,45 @@ export default function AttendancePage() {
                         Cetak Laporan
                     </button>
                     
-                    <div className="flex items-center gap-1 bg-slate-900/50 border border-slate-700 rounded-lg p-1">
+                    <div className="flex flex-wrap items-center gap-1.5 bg-slate-900/50 border border-slate-700 rounded-lg p-1" title="Pilih rentang tanggal (cut-off payroll) untuk export Excel">
                         <input
-                            type="month"
-                            value={exportMonth}
-                            onChange={(e) => setExportMonth(e.target.value)}
-                            className="bg-white text-slate-950 text-sm font-medium focus:outline-none px-2 py-1 rounded cursor-pointer border border-slate-300"
+                            type="date"
+                            value={exportStartDate}
+                            onChange={(e) => {
+                                const val = e.target.value;
+                                setExportStartDate(val);
+                                if (val && exportEndDate && val > exportEndDate) {
+                                    setExportEndDate(val);
+                                }
+                            }}
+                            aria-label="Tanggal mulai export"
+                            className="bg-white text-slate-950 text-xs font-medium focus:outline-none px-2 py-1 rounded cursor-pointer border border-slate-300"
+                        />
+                        <span className="text-xs font-semibold text-slate-400 px-0.5">s/d</span>
+                        <input
+                            type="date"
+                            value={exportEndDate}
+                            onChange={(e) => {
+                                const val = e.target.value;
+                                setExportEndDate(val);
+                                if (val && exportStartDate && val < exportStartDate) {
+                                    setExportStartDate(val);
+                                }
+                            }}
+                            aria-label="Tanggal selesai export"
+                            className="bg-white text-slate-950 text-xs font-medium focus:outline-none px-2 py-1 rounded cursor-pointer border border-slate-300"
                         />
                         <button
-                            onClick={handleExportMonthly}
-                            disabled={isExportingMonth || !exportMonth}
-                            className="flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3 py-1 text-sm font-medium text-white hover:bg-indigo-700 transition disabled:opacity-50 disabled:cursor-wait"
+                            onClick={handleExportRange}
+                            disabled={isExportingRange || !exportStartDate || !exportEndDate}
+                            className="flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1 text-sm font-medium text-white hover:bg-indigo-700 transition disabled:opacity-50 disabled:cursor-wait"
                         >
-                            {isExportingMonth ? (
+                            {isExportingRange ? (
                                 <div className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"></div>
                             ) : (
                                 <Download className="h-4 w-4" />
                             )}
-                            Export
+                            Export Periode
                         </button>
                     </div>
 

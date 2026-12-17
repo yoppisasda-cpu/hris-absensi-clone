@@ -6653,13 +6653,53 @@ app.get('/api/attendance', tenantMiddleware, async (req: Request, res: Response)
 
     // Filter by date: ?date=2026-04-17 (default: hari ini di Jakarta +7)
     // Atau filter by month: ?month=2026-04
-    const dateParam = req.query.date as string | undefined;
-    const monthParam = req.query.month as string | undefined;
+    // Atau filter by custom range (cut-off payroll): ?startDate=2026-03-26&endDate=2026-04-25
+    if (
+      (req.query.date !== undefined && typeof req.query.date !== 'string') ||
+      (req.query.month !== undefined && typeof req.query.month !== 'string') ||
+      (req.query.startDate !== undefined && typeof req.query.startDate !== 'string') ||
+      (req.query.endDate !== undefined && typeof req.query.endDate !== 'string')
+    ) {
+      return res.status(400).json({ error: 'Parameter tanggal tidak valid.' });
+    }
+    const dateParam = typeof req.query.date === 'string' ? req.query.date.trim() : undefined;
+    const monthParam = typeof req.query.month === 'string' ? req.query.month.trim() : undefined;
+    const startDateParam = typeof req.query.startDate === 'string' ? req.query.startDate.trim() : undefined;
+    const endDateParam = typeof req.query.endDate === 'string' ? req.query.endDate.trim() : undefined;
+
+    const toWibDateStr = (dt: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(dt);
+    const parseWibCalendarDate = (s: string): Date | null => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+      const d = new Date(`${s}T00:00:00+07:00`);
+      if (Number.isNaN(d.getTime()) || toWibDateStr(d) !== s) return null;
+      return d;
+    };
 
     let targetDate: Date;
     let nextDate: Date;
 
-    if (monthParam) {
+    if (startDateParam || endDateParam) {
+      if (!startDateParam || !endDateParam) {
+        return res.status(400).json({ error: 'startDate dan endDate wajib diisi bersamaan (format YYYY-MM-DD).' });
+      }
+      const parsedStart = parseWibCalendarDate(startDateParam);
+      const parsedEnd = parseWibCalendarDate(endDateParam);
+      if (!parsedStart || !parsedEnd) {
+        return res.status(400).json({ error: 'Format startDate atau endDate tidak valid (gunakan YYYY-MM-DD).' });
+      }
+      if (startDateParam > endDateParam) {
+        return res.status(400).json({ error: 'Tanggal mulai tidak boleh lebih besar dari tanggal selesai.' });
+      }
+      const spanDays = Math.round((parsedEnd.getTime() - parsedStart.getTime()) / (24 * 60 * 60 * 1000)) + 1;
+      if (spanDays > 366) {
+        return res.status(400).json({ error: 'Rentang tanggal maksimal 366 hari.' });
+      }
+      targetDate = parsedStart;
+      nextDate = new Date(parsedEnd.getTime() + 24 * 60 * 60 * 1000);
+    } else if (monthParam) {
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthParam)) {
+        return res.status(400).json({ error: 'Format month tidak valid (gunakan YYYY-MM).' });
+      }
       const [y, m] = monthParam.split('-').map(Number);
       targetDate = new Date(`${monthParam}-01T00:00:00+07:00`);
 
@@ -6672,8 +6712,16 @@ app.get('/api/attendance', tenantMiddleware, async (req: Request, res: Response)
       const nextMonthStr = `${nextY}-${String(nextM).padStart(2, '0')}-01T00:00:00+07:00`;
       nextDate = new Date(nextMonthStr);
     } else {
-      const dateStr = dateParam || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
-      targetDate = new Date(`${dateStr}T00:00:00+07:00`);
+      if (dateParam) {
+        const parsedDate = parseWibCalendarDate(dateParam);
+        if (!parsedDate) {
+          return res.status(400).json({ error: 'Format date tidak valid (gunakan YYYY-MM-DD).' });
+        }
+        targetDate = parsedDate;
+      } else {
+        const dateStr = toWibDateStr(new Date());
+        targetDate = new Date(`${dateStr}T00:00:00+07:00`);
+      }
       nextDate = new Date(targetDate.getTime() + 24 * 60 * 60 * 1000);
     }
 
@@ -6692,7 +6740,6 @@ app.get('/api/attendance', tenantMiddleware, async (req: Request, res: Response)
     });
 
     if (String(req.query.includeLeaves || '') === 'true') {
-      const toWibDateStr = (dt: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(dt);
       const rangeStartStr = toWibDateStr(targetDate);
       const rangeEndStr = toWibDateStr(new Date(nextDate.getTime() - 1000));
 
