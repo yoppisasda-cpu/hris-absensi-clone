@@ -16693,105 +16693,110 @@ app.get('/api/finance/reports/profit-loss/export', tenantMiddleware, async (req:
     const workbook = new ExcelJS.Workbook();
     const worksheet = workbook.addWorksheet('Laba Rugi');
 
-    worksheet.mergeCells('A1:C1');
+    const pctOfRev = (val: number) => (totalSalesRevenue > 0 ? val / totalSalesRevenue : null);
+    const getCogsNoteExcel = (cat: string, amt: number): string => {
+      if (cat === 'HPP Makanan' && (finalSalesRev['Penjualan Makanan'] || 0) > 0) {
+        return `${((amt / finalSalesRev['Penjualan Makanan']) * 100).toFixed(1).replace('.', ',')}% dr Penj. Makanan`;
+      }
+      if (cat === 'HPP Minuman' && (finalSalesRev['Penjualan Minuman'] || 0) > 0) {
+        return `${((amt / finalSalesRev['Penjualan Minuman']) * 100).toFixed(1).replace('.', ',')}% dr Penj. Minuman`;
+      }
+      if (cat === 'HPP Lainnya' && (finalSalesRev['Penjualan Lainnya'] || 0) > 0) {
+        return `${((amt / finalSalesRev['Penjualan Lainnya']) * 100).toFixed(1).replace('.', ',')}% dr Penj. Lainnya`;
+      }
+      return '';
+    };
+
+    worksheet.mergeCells('A1:D1');
     worksheet.getCell('A1').value = `LAPORAN LABA RUGI - Periode ${month}/${year}`;
     worksheet.getCell('A1').font = { bold: true, size: 14 };
     worksheet.getCell('A1').alignment = { horizontal: 'center' };
 
+    worksheet.getRow(2).values = ['Keterangan', 'Rasio Kategori', 'Nominal (Rp)', '% Omzet'];
+    worksheet.getRow(2).font = { bold: true };
+    worksheet.getRow(2).getCell(3).alignment = { horizontal: 'right' };
+    worksheet.getRow(2).getCell(4).alignment = { horizontal: 'right' };
+
     let currentRow = 3;
+    const writeRow = (values: any[]) => {
+      const row = worksheet.getRow(currentRow);
+      row.values = values;
+      currentRow++;
+      return row;
+    };
 
     // 1. Penjualan Bersih
-    worksheet.getCell(`A${currentRow}`).value = 'PENDAPATAN BERSIH';
-    worksheet.getCell(`A${currentRow}`).font = { bold: true };
-    currentRow++;
+    writeRow(['PENDAPATAN BERSIH']).font = { bold: true };
     Object.entries(finalSalesRev).forEach(([cat, amt]) => {
-      worksheet.addRow([cat, '', amt]);
-      currentRow++;
+      writeRow([cat, '', amt, pctOfRev(amt)]);
     });
     if (totalTaxCollected > 0) {
-      worksheet.addRow(['PPN Keluaran (Dikeluarkan)', '', round2(totalTaxCollected)]);
-      currentRow++;
+      writeRow(['PPN Keluaran (Dikeluarkan)', '', round2(totalTaxCollected), pctOfRev(totalTaxCollected)]);
     }
-    worksheet.addRow(['Total Pendapatan Bersih', '', round2(totalSalesRevenue)]);
-    worksheet.getRow(currentRow).font = { bold: true };
-    currentRow += 2;
+    writeRow(['Total Pendapatan Bersih', '', round2(totalSalesRevenue), totalSalesRevenue > 0 ? 1 : null]).font = { bold: true };
+    currentRow++;
 
     // 2. COGS (HPP)
-    worksheet.getCell(`A${currentRow}`).value = 'BEBAN POKOK PENJUALAN (HPP)';
-    worksheet.getCell(`A${currentRow}`).font = { bold: true };
-    currentRow++;
+    writeRow(['BEBAN POKOK PENJUALAN (HPP)']).font = { bold: true };
     const mergedCogsForExcel: Record<string, number> = { ...finalCogs };
     Object.entries(roundRecord(salesCogsByCategory)).forEach(([cat, amt]) => {
       mergedCogsForExcel[cat] = round2((mergedCogsForExcel[cat] || 0) + amt);
     });
     Object.entries(mergedCogsForExcel).forEach(([cat, amt]) => {
-      worksheet.addRow([cat, '', amt]);
-      currentRow++;
+      writeRow([cat, getCogsNoteExcel(cat, amt), amt, pctOfRev(amt)]);
     });
-    worksheet.addRow(['Total HPP', '', round2(totalCOGS)]);
-    worksheet.getRow(currentRow).font = { bold: true };
-    currentRow += 2;
+    writeRow(['Total HPP', '', round2(totalCOGS), pctOfRev(totalCOGS)]).font = { bold: true };
+    currentRow++;
 
     // 3. Gross Profit (Laba Kotor)
-    worksheet.addRow(['LABA KOTOR', '', round2(grossProfit)]);
-    worksheet.getRow(currentRow).font = { bold: true, color: { argb: 'FF008000' } };
-    currentRow += 2;
+    writeRow(['LABA KOTOR', '', round2(grossProfit), pctOfRev(grossProfit)]).font = { bold: true, color: { argb: 'FF008000' } };
+    currentRow++;
 
     // 4. General Operational Expenses (Biaya Operasional)
-    worksheet.getCell(`A${currentRow}`).value = 'BIAYA OPERASIONAL';
-    worksheet.getCell(`A${currentRow}`).font = { bold: true };
-    currentRow++;
+    writeRow(['BIAYA OPERASIONAL']).font = { bold: true };
     Object.entries(finalOpex).forEach(([cat, amt]) => {
-      worksheet.addRow([cat, '', amt]);
-      currentRow++;
+      writeRow([cat, '', amt, pctOfRev(amt)]);
     });
-    worksheet.addRow(['Total Biaya Operasional', '', round2(totalOpexGeneral)]);
-    worksheet.getRow(currentRow).font = { bold: true };
-    currentRow += 2;
+    writeRow(['Total Biaya Operasional', '', round2(totalOpexGeneral), pctOfRev(totalOpexGeneral)]).font = { bold: true };
+    currentRow++;
 
     // 5. Operating Profit (Laba/Rugi Operasional)
-    worksheet.addRow(['LABA / (RUGI) OPERASIONAL', '', round2(operatingProfit)]);
-    worksheet.getRow(currentRow).font = { bold: true, color: { argb: 'FF0000FF' } };
-    currentRow += 2;
+    writeRow(['LABA / (RUGI) OPERASIONAL', '', round2(operatingProfit), pctOfRev(operatingProfit)]).font = { bold: true, color: { argb: 'FF0000FF' } };
+    currentRow++;
 
     // 6. Non-Operational (Pendapatan/Biaya Lain-lain)
-    worksheet.getCell(`A${currentRow}`).value = 'PENDAPATAN / BIAYA LAIN-LAIN';
-    worksheet.getCell(`A${currentRow}`).font = { bold: true };
-    currentRow++;
+    writeRow(['PENDAPATAN / BIAYA LAIN-LAIN']).font = { bold: true };
     Object.entries(finalNonOp).forEach(([cat, amt]) => {
-      worksheet.addRow([cat, '', amt]);
-      currentRow++;
+      writeRow([cat, '', amt, pctOfRev(amt)]);
     });
-    worksheet.addRow(['Total Pendapatan/Biaya Lain-lain', '', round2(totalNonOperational)]);
-    worksheet.getRow(currentRow).font = { bold: true };
-    currentRow += 2;
+    writeRow(['Total Pendapatan/Biaya Lain-lain', '', round2(totalNonOperational), pctOfRev(totalNonOperational)]).font = { bold: true };
+    currentRow++;
 
     // 7. EBITDA (Laba Sebelum Bunga, Pajak, Penyusutan)
-    worksheet.addRow(['LABA BERSIH SEBELUM BUNGA, PAJAK DAN PENYUSUTAN', '', round2(ebitda)]);
-    worksheet.getRow(currentRow).font = { bold: true };
-    currentRow += 2;
+    writeRow(['LABA BERSIH SEBELUM BUNGA, PAJAK DAN PENYUSUTAN', '', round2(ebitda), pctOfRev(ebitda)]).font = { bold: true };
+    currentRow++;
 
     // 8. Depreciation (Biaya Penyusutan dan Amortisasi)
-    worksheet.getCell(`A${currentRow}`).value = 'BIAYA PENYUSUTAN DAN AMORTISASI';
-    worksheet.getCell(`A${currentRow}`).font = { bold: true };
-    currentRow++;
+    writeRow(['BIAYA PENYUSUTAN DAN AMORTISASI']).font = { bold: true };
     Object.entries(finalDep).forEach(([cat, amt]) => {
-      worksheet.addRow([cat, '', amt]);
-      currentRow++;
+      writeRow([cat, '', amt, pctOfRev(amt)]);
     });
-    worksheet.addRow(['Total Biaya Penyusutan dan Amortisasi', '', round2(totalDepreciation)]);
-    worksheet.getRow(currentRow).font = { bold: true };
-    currentRow += 2;
+    writeRow(['Total Biaya Penyusutan dan Amortisasi', '', round2(totalDepreciation), pctOfRev(totalDepreciation)]).font = { bold: true };
+    currentRow++;
 
     // 9. Net Profit (Laba Bersih)
-    worksheet.addRow(['LABA BERSIH', '', round2(netProfit)]);
-    worksheet.getRow(currentRow).font = { bold: true, size: 12 };
-    worksheet.getCell(`C${currentRow}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF00' } };
+    const netProfitRow = writeRow(['LABA BERSIH', '', round2(netProfit), pctOfRev(netProfit)]);
+    netProfitRow.font = { bold: true, size: 12 };
+    netProfitRow.getCell(3).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF00' } };
+    netProfitRow.getCell(4).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF00' } };
 
     // Styling
     worksheet.getColumn(3).numFmt = '#,##0';
-    worksheet.getColumn(1).width = 50;
+    worksheet.getColumn(4).numFmt = '0.0%';
+    worksheet.getColumn(1).width = 48;
+    worksheet.getColumn(2).width = 24;
     worksheet.getColumn(3).width = 20;
+    worksheet.getColumn(4).width = 14;
 
     const fileName = `Laba_Rugi_${month}_${year}.xlsx`;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
