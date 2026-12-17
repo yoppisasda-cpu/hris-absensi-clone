@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import DashboardLayout from "@/components/layout/DashboardLayout";
 import api from "@/lib/api";
 import InvoiceModal from "@/components/sales/InvoiceModal";
@@ -10,7 +10,8 @@ import {
     Search, Monitor, Download, Eye, Printer, 
     Building2, Calendar, Filter, CreditCard, 
     TrendingUp, ShoppingCart, ArrowUpRight, ArrowDownRight,
-    Trophy, Sparkles, Receipt, BrainCircuit, Trash2, Users, RotateCcw
+    Trophy, Sparkles, Receipt, BrainCircuit, Trash2, Users, RotateCcw,
+    ChevronLeft, ChevronRight
 } from "lucide-react";
 import { 
     AreaChart, Area, XAxis, YAxis, CartesianGrid, 
@@ -36,13 +37,25 @@ export default function POSReportsPage() {
     const [loading, setLoading] = useState(true);
     const [branches, setBranches] = useState<any[]>([]);
     
-    // Filter State
+    // Helper: WIB calendar date (YYYY-MM-DD)
+    const getWibDateStr = (dt: Date) =>
+        new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(dt);
+
+    // Filter State (default: Hari Ini agar halaman langsung ringan & cepat)
     const [searchTerm, setSearchTerm] = useState("");
     const [selectedBranchId, setSelectedBranchId] = useState<string>("all");
-    const [startDate, setStartDate] = useState(format(subDays(new Date(), 30), 'yyyy-MM-dd'));
-    const [endDate, setEndDate] = useState(format(new Date(), 'yyyy-MM-dd'));
+    const [startDate, setStartDate] = useState(() => getWibDateStr(new Date()));
+    const [endDate, setEndDate] = useState(() => getWibDateStr(new Date()));
     const [paymentFilter, setPaymentFilter] = useState("all");
     const [saleTypeFilter, setSaleTypeFilter] = useState("all");
+    const [isRoleReady, setIsRoleReady] = useState(false);
+
+    // Pagination State (render 50 rows/page so 7,000+ sales never lag the browser)
+    const PAGE_SIZE = 50;
+    const [currentPage, setCurrentPage] = useState(1);
+    const fetchSeqRef = useRef(0);
+    const secondarySeqRef = useRef(0);
+    const [loadingSecondaryTab, setLoadingSecondaryTab] = useState(false);
     
     // UI State
     const [selectedSaleId, setSelectedSaleId] = useState<number | null>(null);
@@ -111,6 +124,7 @@ export default function POSReportsPage() {
             setSelectedBranchId(branchId);
             setIsRestricted(true);
         }
+        setIsRoleReady(true);
     }, []);
 
     // Hak Akses: Refund hanya untuk SPV ke atas, Delete untuk Admin/Finance/Owner
@@ -127,66 +141,84 @@ export default function POSReportsPage() {
     };
 
     const fetchData = async () => {
+        const seq = ++fetchSeqRef.current;
         setLoading(true);
         try {
-            // Fetch Sales with Full Filters
-            const salesRes = await api.get('/sales', {
-                params: { 
-                    branchId: selectedBranchId,
-                    startDate,
-                    endDate,
-                    paymentMethod: paymentFilter,
-                    saleType: saleTypeFilter,
-                    isPos: true
-                }
-            });
-            setSales(salesRes.data);
+            const commonParams = {
+                branchId: selectedBranchId,
+                startDate,
+                endDate,
+                paymentMethod: paymentFilter,
+                saleType: saleTypeFilter
+            };
 
-            // Fetch Analytics Summary (needed for topProducts and salesTrend)
-            const analyticsRes = await api.get('/pos/analytics/summary', {
-                params: { 
-                    branchId: selectedBranchId,
-                    startDate,
-                    endDate,
-                    paymentMethod: paymentFilter,
-                    saleType: saleTypeFilter
-                }
-            });
-            setAnalytics(analyticsRes.data);
+            // Fetch 3 core endpoints in PARALLEL with allSettled (one failing chart never blocks sales list)
+            const [salesRes, analyticsRes, compRes] = await Promise.allSettled([
+                api.get('/sales', { params: { ...commonParams, isPos: true } }),
+                api.get('/pos/analytics/summary', { params: commonParams }),
+                api.get('/pos/analytics/comprehensive', { params: commonParams })
+            ]);
 
-            // Fetch Comprehensive Analytics
-            const compRes = await api.get('/pos/analytics/comprehensive', {
-                params: { 
-                    branchId: selectedBranchId,
-                    startDate,
-                    endDate,
-                    paymentMethod: paymentFilter,
-                    saleType: saleTypeFilter
-                }
-            });
-            setComprehensive(compRes.data);
-
-            // Fetch Salespersons Performance
-            const perfRes = await api.get('/pos/analytics/salespersons', {
-                params: { 
-                    branchId: selectedBranchId,
-                    startDate,
-                    endDate,
-                    paymentMethod: paymentFilter,
-                    saleType: saleTypeFilter
-                }
-            });
-            setSalespersonsPerformance(perfRes.data);
-
-            // Fetch Shift Closings
-            const closingsRes = await api.get('/pos/closings', {
-                params: { branchId: selectedBranchId, startDate, endDate }
-            });
-            setShiftClosings(closingsRes.data);
+            if (seq !== fetchSeqRef.current) return; // ignore stale response
+            if (salesRes.status === 'fulfilled') {
+                setSales(salesRes.value.data || []);
+            } else {
+                console.error("Gagal mengambil daftar penjualan:", salesRes.reason);
+            }
+            if (analyticsRes.status === 'fulfilled') {
+                setAnalytics(analyticsRes.value.data || { topProducts: [], salesTrend: [], paymentMethods: [] });
+            } else {
+                console.error("Gagal mengambil ringkasan analitik:", analyticsRes.reason);
+            }
+            if (compRes.status === 'fulfilled') {
+                setComprehensive(compRes.value.data || null);
+            } else {
+                console.error("Gagal mengambil analitik komprehensif:", compRes.reason);
+            }
+            setCurrentPage(1);
         } catch (error) {
-            console.error("Gagal mengambil data laporan", error);
+            if (seq === fetchSeqRef.current) {
+                console.error("Gagal mengambil data laporan", error);
+            }
         } finally {
-            setLoading(false);
+            if (seq === fetchSeqRef.current) {
+                setLoading(false);
+            }
+        }
+    };
+
+    const fetchSecondaryTabData = async () => {
+        if (activeTab !== 'shifts' && activeTab !== 'performance') return;
+        const seq = ++secondarySeqRef.current;
+        setLoadingSecondaryTab(true);
+        try {
+            if (activeTab === 'shifts') {
+                const closingsRes = await api.get('/pos/closings', {
+                    params: { branchId: selectedBranchId, startDate, endDate }
+                });
+                if (seq !== secondarySeqRef.current) return;
+                setShiftClosings(closingsRes.data || []);
+            } else if (activeTab === 'performance') {
+                const perfRes = await api.get('/pos/analytics/salespersons', {
+                    params: {
+                        branchId: selectedBranchId,
+                        startDate,
+                        endDate,
+                        paymentMethod: paymentFilter,
+                        saleType: saleTypeFilter
+                    }
+                });
+                if (seq !== secondarySeqRef.current) return;
+                setSalespersonsPerformance(perfRes.data || []);
+            }
+        } catch (error) {
+            if (seq === secondarySeqRef.current) {
+                console.error("Gagal mengambil data tab laporan", error);
+            }
+        } finally {
+            if (seq === secondarySeqRef.current) {
+                setLoadingSecondaryTab(false);
+            }
         }
     };
 
@@ -224,14 +256,26 @@ export default function POSReportsPage() {
 
     useEffect(() => {
         fetchBranches();
+        checkAiUsage();
     }, []);
 
     useEffect(() => {
+        if (!isRoleReady) return;
         setAiInsights([]);
         setAiError(null);
-        checkAiUsage();
         fetchData();
-    }, [selectedBranchId, startDate, endDate, paymentFilter, saleTypeFilter]);
+    }, [isRoleReady, selectedBranchId, startDate, endDate, paymentFilter, saleTypeFilter]);
+
+    useEffect(() => {
+        if (!isRoleReady) return;
+        if (activeTab === 'shifts' || activeTab === 'performance') {
+            fetchSecondaryTabData();
+        }
+    }, [isRoleReady, activeTab, selectedBranchId, startDate, endDate, paymentFilter, saleTypeFilter]);
+
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [searchTerm]);
 
     const stats = useMemo(() => {
         const validSales = sales.filter(s => 
@@ -249,18 +293,36 @@ export default function POSReportsPage() {
         return { gross, commission, net, count: validSales.length, avgValue };
     }, [sales]);
 
-    const filteredSales = sales.filter(sale => {
-        const query = searchTerm.toLowerCase();
-        const refNumber = (sale.paymentReference || sale.notes?.match(/\[Ref:\s*([^\]]+)\]/i)?.[1] || '').toLowerCase();
-        return (
-            sale.invoiceNumber?.toLowerCase().includes(query) ||
-            sale.notes?.toLowerCase().includes(query) ||
-            sale.customerName?.toLowerCase().includes(query) ||
-            sale.paymentMethod?.toLowerCase().includes(query) ||
-            sale.accountName?.toLowerCase().includes(query) ||
-            refNumber.includes(query)
-        );
-    });
+    const filteredSales = useMemo(() => {
+        const query = searchTerm.trim().toLowerCase();
+        if (!query) return sales;
+        return sales.filter(sale => {
+            const refNumber = (sale.paymentReference || sale.notes?.match(/\[Ref:\s*([^\]]+)\]/i)?.[1] || '').toLowerCase();
+            return (
+                sale.invoiceNumber?.toLowerCase().includes(query) ||
+                sale.notes?.toLowerCase().includes(query) ||
+                sale.customerName?.toLowerCase().includes(query) ||
+                sale.paymentMethod?.toLowerCase().includes(query) ||
+                sale.accountName?.toLowerCase().includes(query) ||
+                refNumber.includes(query)
+            );
+        });
+    }, [sales, searchTerm]);
+
+    const totalPages = Math.max(1, Math.ceil(filteredSales.length / PAGE_SIZE));
+    const safePage = Math.min(currentPage, totalPages);
+    const paginatedSales = useMemo(() => {
+        const startIdx = (safePage - 1) * PAGE_SIZE;
+        return filteredSales.slice(startIdx, startIdx + PAGE_SIZE);
+    }, [filteredSales, safePage]);
+
+    const todayWib = getWibDateStr(new Date());
+    const datePresets = [
+        { label: 'Hari Ini', start: todayWib, end: todayWib },
+        { label: '7 Hari', start: getWibDateStr(subDays(new Date(), 6)), end: todayWib },
+        { label: '30 Hari', start: getWibDateStr(subDays(new Date(), 29)), end: todayWib },
+        { label: 'Bulan Ini', start: `${todayWib.slice(0, 7)}-01`, end: todayWib }
+    ];
 
     const handleViewInvoice = (id: number) => {
         setSelectedSaleId(id);
@@ -793,24 +855,60 @@ export default function POSReportsPage() {
                         </div>
                     </div>
 
-                    <div className="flex items-center gap-3 bg-slate-950/50 p-1.5 rounded-2xl border border-slate-800">
-                        <div className="flex items-center gap-2 px-3">
-                            <Calendar className="h-4 w-4 text-emerald-500" />
-                            <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Periode</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex items-center gap-1 bg-slate-950/60 p-1 rounded-xl border border-slate-800">
+                            {datePresets.map((preset) => {
+                                const isActive = startDate === preset.start && endDate === preset.end;
+                                return (
+                                    <button
+                                        key={preset.label}
+                                        type="button"
+                                        onClick={() => {
+                                            setStartDate(preset.start);
+                                            setEndDate(preset.end);
+                                        }}
+                                        className={`px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all ${
+                                            isActive
+                                                ? 'bg-emerald-600 text-white shadow-md shadow-emerald-900/30'
+                                                : 'text-slate-400 hover:text-white hover:bg-slate-800/70'
+                                        }`}
+                                    >
+                                        {preset.label}
+                                    </button>
+                                );
+                            })}
                         </div>
-                        <input
-                            type="date"
-                            value={startDate}
-                            onChange={(e) => setStartDate(e.target.value)}
-                            className="bg-transparent border-none text-xs text-white font-bold focus:ring-0 cursor-pointer hover:text-emerald-400 transition-colors"
-                        />
-                        <span className="text-slate-700 font-bold">-</span>
-                        <input
-                            type="date"
-                            value={endDate}
-                            onChange={(e) => setEndDate(e.target.value)}
-                            className="bg-transparent border-none text-xs text-white font-bold focus:ring-0 cursor-pointer hover:text-emerald-400 transition-colors"
-                        />
+                        <div className="flex items-center gap-3 bg-slate-950/50 p-1.5 rounded-2xl border border-slate-800">
+                            <div className="flex items-center gap-2 px-3">
+                                <Calendar className="h-4 w-4 text-emerald-500" />
+                                <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Periode</span>
+                            </div>
+                            <input
+                                type="date"
+                                value={startDate}
+                                onChange={(e) => {
+                                    const nextStart = e.target.value;
+                                    setStartDate(nextStart);
+                                    if (nextStart && endDate && nextStart > endDate) {
+                                        setEndDate(nextStart);
+                                    }
+                                }}
+                                className="bg-transparent border-none text-xs text-white font-bold focus:ring-0 cursor-pointer hover:text-emerald-400 transition-colors"
+                            />
+                            <span className="text-slate-700 font-bold">-</span>
+                            <input
+                                type="date"
+                                value={endDate}
+                                onChange={(e) => {
+                                    const nextEnd = e.target.value;
+                                    setEndDate(nextEnd);
+                                    if (nextEnd && startDate && nextEnd < startDate) {
+                                        setStartDate(nextEnd);
+                                    }
+                                }}
+                                className="bg-transparent border-none text-xs text-white font-bold focus:ring-0 cursor-pointer hover:text-emerald-400 transition-colors"
+                            />
+                        </div>
                     </div>
                 </div>
 
@@ -836,8 +934,8 @@ export default function POSReportsPage() {
                                         <td colSpan={8} className="px-6 py-6"><div className="h-4 w-full rounded bg-slate-800/50"></div></td>
                                     </tr>
                                 ))
-                            ) : filteredSales.length > 0 ? (
-                                filteredSales.map((sale) => {
+                            ) : paginatedSales.length > 0 ? (
+                                paginatedSales.map((sale) => {
                                     const pmInfo = getPaymentMethodInfo(sale);
                                     const ref = sale.paymentReference || sale.notes?.match(/\[Ref:\s*([^\]]+)\]/i)?.[1];
 
@@ -988,6 +1086,34 @@ export default function POSReportsPage() {
                         </tbody>
                     </table>
                 </div>
+                {!loading && filteredSales.length > PAGE_SIZE && (
+                    <div className="px-6 py-4 border-t border-slate-800 bg-slate-950/40 flex flex-col sm:flex-row items-center justify-between gap-3">
+                        <p className="text-xs font-semibold text-slate-400">
+                            Menampilkan <span className="text-white font-bold">{((safePage - 1) * PAGE_SIZE + 1).toLocaleString('id-ID')}</span>–<span className="text-white font-bold">{Math.min(safePage * PAGE_SIZE, filteredSales.length).toLocaleString('id-ID')}</span> dari <span className="text-emerald-400 font-bold">{filteredSales.length.toLocaleString('id-ID')}</span> transaksi
+                        </p>
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                disabled={safePage <= 1}
+                                onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                                className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-bold text-slate-200 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                            >
+                                <ChevronLeft className="h-3.5 w-3.5" /> Sebelumnya
+                            </button>
+                            <span className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs font-black text-slate-300">
+                                {safePage} / {totalPages}
+                            </span>
+                            <button
+                                type="button"
+                                disabled={safePage >= totalPages}
+                                onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                                className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-bold text-slate-200 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                            >
+                                Berikutnya <ChevronRight className="h-3.5 w-3.5" />
+                            </button>
+                        </div>
+                    </div>
+                )}
                 </div>
             )}
             
@@ -1005,7 +1131,16 @@ export default function POSReportsPage() {
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800/50">
-                            {shiftClosings.length > 0 ? (
+                            {loadingSecondaryTab ? (
+                                <tr>
+                                    <td colSpan={6} className="px-6 py-16 text-center">
+                                        <div className="inline-flex items-center gap-2 text-slate-400 text-xs font-bold">
+                                            <div className="h-4 w-4 animate-spin rounded-full border-2 border-emerald-500 border-t-transparent"></div>
+                                            Memuat riwayat shift...
+                                        </div>
+                                    </td>
+                                </tr>
+                            ) : shiftClosings.length > 0 ? (
                                 shiftClosings.map((closing: any) => (
                                     <tr key={closing.id} className="group hover:bg-slate-800/20 transition-all cursor-pointer">
                                         <td className="px-6 py-4">
@@ -1053,7 +1188,12 @@ export default function POSReportsPage() {
                         <TrendingUp className="mr-3 text-blue-500 h-6 w-6" /> Performa Karyawan (Salesperson)
                     </h2>
                     
-                    {salespersonsPerformance.length === 0 ? (
+                    {loadingSecondaryTab ? (
+                        <div className="text-center py-12 text-slate-400 text-xs font-bold flex items-center justify-center gap-2">
+                            <div className="h-4 w-4 animate-spin rounded-full border-2 border-blue-500 border-t-transparent"></div>
+                            Memuat performa karyawan...
+                        </div>
+                    ) : salespersonsPerformance.length === 0 ? (
                         <div className="text-center py-12 text-slate-500">
                             <Users className="h-16 w-16 mx-auto mb-4 opacity-20" />
                             <p className="text-lg">Belum ada data performa karyawan pada periode ini.</p>

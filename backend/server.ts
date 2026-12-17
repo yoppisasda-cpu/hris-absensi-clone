@@ -15935,6 +15935,250 @@ async function calculateSalesCOGS(tenantId: number, startDate: Date, endDate: Da
   return sales[0]?.total ? Number(sales[0].total) : 0;
 }
 
+// Helper: Break down Profit & Loss Sales Revenue and COGS by Product.fnbType (FOOD / BEVERAGE / OTHER)
+async function computeSalesFnbBreakdown(
+  tenantId: number,
+  accrualSales: any[],
+  calculatedCogsFromSales: number,
+  fallbackCogsLabel: string
+): Promise<{
+  hasFnbSplit: boolean;
+  salesRevenueByCategory: Record<string, number>;
+  salesCogsByCategory: Record<string, number>;
+  totalSalesRevenue: number;
+  totalTaxCollected: number;
+}> {
+  const round2 = (num: number) => Math.round(num * 100) / 100;
+
+  const allProducts = await prisma.product.findMany({
+    where: { companyId: tenantId },
+    select: {
+      id: true,
+      fnbType: true,
+      costPrice: true,
+      isAutoDeduct: true,
+      recipeYield: true,
+      Recipes: {
+        select: {
+          quantity: true,
+          materialId: true
+        }
+      }
+    }
+  });
+
+  const productById = new Map<number, any>(allProducts.map(p => [p.id, p]));
+  const productFnbMap = new Map<number, 'FOOD' | 'BEVERAGE' | 'OTHER'>();
+  const productCostCache = new Map<number, number>();
+
+  const getProductUnitCost = (prodId: number, visited = new Set<number>()): number => {
+    if (productCostCache.has(prodId)) return productCostCache.get(prodId)!;
+    const prod = productById.get(prodId);
+    if (!prod || visited.has(prodId)) return 0;
+    if (!prod.isAutoDeduct || !prod.Recipes || prod.Recipes.length === 0) {
+      const c = Number(prod.costPrice) || 0;
+      productCostCache.set(prodId, c);
+      return c;
+    }
+    visited.add(prodId);
+    let totalRecipeCost = 0;
+    const yieldFactor = Number(prod.recipeYield) || 1;
+    for (const r of prod.Recipes) {
+      if (r.materialId) {
+        totalRecipeCost += (Number(r.quantity) || 0) * getProductUnitCost(r.materialId, visited);
+      }
+    }
+    visited.delete(prodId);
+    const unitCost = yieldFactor > 0 ? totalRecipeCost / yieldFactor : totalRecipeCost;
+    productCostCache.set(prodId, unitCost);
+    return unitCost;
+  };
+
+  for (const p of allProducts) {
+    const t = String(p.fnbType || 'OTHER').toUpperCase();
+    productFnbMap.set(p.id, t === 'FOOD' ? 'FOOD' : (t === 'BEVERAGE' ? 'BEVERAGE' : 'OTHER'));
+    getProductUnitCost(p.id);
+  }
+
+  let hasFnbSplit = false;
+  for (const sale of accrualSales) {
+    for (const item of (sale.SaleItem || [])) {
+      const ft = item.productId ? productFnbMap.get(item.productId) : undefined;
+      if (ft === 'FOOD' || ft === 'BEVERAGE') {
+        hasFnbSplit = true;
+        break;
+      }
+    }
+    if (hasFnbSplit) break;
+  }
+
+  let totalSalesRevenue = 0;
+  let totalTaxCollected = 0;
+  const legacyRevenueByCategory: Record<string, number> = {};
+  const revBuckets = { FOOD: 0, BEVERAGE: 0, OTHER: 0 };
+  const cogsBuckets = { FOOD: 0, BEVERAGE: 0, OTHER: 0 };
+
+  for (const sale of accrualSales) {
+    const items: any[] = sale.SaleItem || [];
+    const rawAmount = items.length > 0
+      ? items.reduce((sum: number, item: any) => sum + (Number(item.total) || 0), 0)
+      : (Number(sale.totalAmount) || 0);
+    const refundedAmount = (sale.SaleReturn || []).reduce((sum: number, r: any) => sum + (Number(r.totalRefundAmount) || 0), 0);
+    const saleNetRev = Math.max(0, rawAmount - refundedAmount);
+
+    if (sale.taxRate && sale.taxRate > 0) {
+      if (sale.taxAmount && sale.taxAmount > 0) {
+        totalTaxCollected += Number(sale.taxAmount);
+      } else {
+        totalTaxCollected += saleNetRev * (Number(sale.taxRate) / (100 + Number(sale.taxRate)));
+      }
+    }
+
+    const legacyCatName = sale.saleType === 'POS' ? 'Penjualan POS' : 'Penjualan Produk';
+    legacyRevenueByCategory[legacyCatName] = (legacyRevenueByCategory[legacyCatName] || 0) + saleNetRev;
+    totalSalesRevenue += saleNetRev;
+
+    if (!hasFnbSplit) continue;
+
+    // Build per-product remaining returned qty & total (handles duplicate productId lines safely)
+    const retQtyMap = new Map<number, number>();
+    const retTotMap = new Map<number, number>();
+    let hasReturnItems = false;
+    for (const ret of (sale.SaleReturn || [])) {
+      for (const ri of (ret.SaleReturnItem || [])) {
+        hasReturnItems = true;
+        const pid = Number(ri.productId);
+        retQtyMap.set(pid, (retQtyMap.get(pid) || 0) + (Number(ri.quantity) || 0));
+        retTotMap.set(pid, (retTotMap.get(pid) || 0) + (Number(ri.total) || 0));
+      }
+    }
+
+    const itemRevWeights = { FOOD: 0, BEVERAGE: 0, OTHER: 0 };
+    const itemCostWeights = { FOOD: 0, BEVERAGE: 0, OTHER: 0 };
+
+    for (const item of items) {
+      const pid = item.productId ? Number(item.productId) : 0;
+      const ft: 'FOOD' | 'BEVERAGE' | 'OTHER' = pid ? (productFnbMap.get(pid) || 'OTHER') : 'OTHER';
+      const itemQty = Math.max(0, Number(item.quantity) || 0);
+      const itemTot = Math.max(0, Number(item.total) || 0);
+
+      let netQty = itemQty;
+      let netTot = itemTot;
+      if (hasReturnItems && pid) {
+        const remQ = retQtyMap.get(pid) || 0;
+        if (remQ > 0) {
+          const usedQ = Math.min(itemQty, remQ);
+          netQty = Math.max(0, itemQty - usedQ);
+          retQtyMap.set(pid, remQ - usedQ);
+        }
+        const remT = retTotMap.get(pid) || 0;
+        if (remT > 0) {
+          const usedT = Math.min(itemTot, remT);
+          netTot = Math.max(0, itemTot - usedT);
+          retTotMap.set(pid, remT - usedT);
+        }
+      }
+
+      const unitCost = pid ? (productCostCache.get(pid) || 0) : 0;
+      itemRevWeights[ft] += netTot;
+      itemCostWeights[ft] += netQty * unitCost;
+    }
+
+    // Allocate saleNetRev proportionally across FnB buckets (exact sum = saleNetRev)
+    const revWeightSum = itemRevWeights.FOOD + itemRevWeights.BEVERAGE + itemRevWeights.OTHER;
+    if (revWeightSum > 0) {
+      revBuckets.FOOD += saleNetRev * (itemRevWeights.FOOD / revWeightSum);
+      revBuckets.BEVERAGE += saleNetRev * (itemRevWeights.BEVERAGE / revWeightSum);
+      revBuckets.OTHER += saleNetRev * (itemRevWeights.OTHER / revWeightSum);
+    } else {
+      revBuckets.OTHER += saleNetRev;
+    }
+
+    // Allocate historical sale.totalCogs proportionally across FnB buckets
+    const saleCogs = Number(sale.totalCogs) || 0;
+    if (saleCogs > 0) {
+      const costWeightSum = itemCostWeights.FOOD + itemCostWeights.BEVERAGE + itemCostWeights.OTHER;
+      if (costWeightSum > 0) {
+        cogsBuckets.FOOD += saleCogs * (itemCostWeights.FOOD / costWeightSum);
+        cogsBuckets.BEVERAGE += saleCogs * (itemCostWeights.BEVERAGE / costWeightSum);
+        cogsBuckets.OTHER += saleCogs * (itemCostWeights.OTHER / costWeightSum);
+      } else if (revWeightSum > 0) {
+        cogsBuckets.FOOD += saleCogs * (itemRevWeights.FOOD / revWeightSum);
+        cogsBuckets.BEVERAGE += saleCogs * (itemRevWeights.BEVERAGE / revWeightSum);
+        cogsBuckets.OTHER += saleCogs * (itemRevWeights.OTHER / revWeightSum);
+      } else {
+        cogsBuckets.OTHER += saleCogs;
+      }
+    }
+  }
+
+  if (!hasFnbSplit) {
+    return {
+      hasFnbSplit: false,
+      salesRevenueByCategory: legacyRevenueByCategory,
+      salesCogsByCategory: { [fallbackCogsLabel]: round2(calculatedCogsFromSales) },
+      totalSalesRevenue,
+      totalTaxCollected
+    };
+  }
+
+  // Reconcile rounded buckets to exact totals (absorbs tiny rounding/boundary diff into largest bucket)
+  const buildReconciledRecord = (
+    raw: { FOOD: number; BEVERAGE: number; OTHER: number },
+    labels: { FOOD: string; BEVERAGE: string; OTHER: string },
+    exactTotal: number,
+    alwaysIncludeFoodBev: boolean
+  ): Record<string, number> => {
+    const entries: Array<{ key: 'FOOD' | 'BEVERAGE' | 'OTHER'; label: string; value: number }> = [];
+    const rFood = round2(raw.FOOD);
+    const rBev = round2(raw.BEVERAGE);
+    const rOther = round2(raw.OTHER);
+
+    if (alwaysIncludeFoodBev || rFood > 0) entries.push({ key: 'FOOD', label: labels.FOOD, value: rFood });
+    if (alwaysIncludeFoodBev || rBev > 0) entries.push({ key: 'BEVERAGE', label: labels.BEVERAGE, value: rBev });
+    if (rOther > 0 || entries.length === 0) entries.push({ key: 'OTHER', label: labels.OTHER, value: rOther });
+
+    const target = round2(exactTotal);
+    const currentSum = round2(entries.reduce((s, e) => s + e.value, 0));
+    const diff = round2(target - currentSum);
+    if (Math.abs(diff) > 0 && entries.length > 0) {
+      let maxIdx = 0;
+      for (let i = 1; i < entries.length; i++) {
+        if (entries[i].value > entries[maxIdx].value) maxIdx = i;
+      }
+      entries[maxIdx].value = round2(Math.max(0, entries[maxIdx].value + diff));
+    }
+
+    const out: Record<string, number> = {};
+    for (const e of entries) {
+      out[e.label] = e.value;
+    }
+    return out;
+  };
+
+  const salesRevenueByCategory = buildReconciledRecord(
+    revBuckets,
+    { FOOD: 'Penjualan Makanan', BEVERAGE: 'Penjualan Minuman', OTHER: 'Penjualan Lainnya' },
+    totalSalesRevenue,
+    true
+  );
+
+  const salesCogsByCategory = buildReconciledRecord(
+    cogsBuckets,
+    { FOOD: 'HPP Makanan', BEVERAGE: 'HPP Minuman', OTHER: 'HPP Lainnya' },
+    calculatedCogsFromSales,
+    true
+  );
+
+  return {
+    hasFnbSplit: true,
+    salesRevenueByCategory,
+    salesCogsByCategory,
+    totalSalesRevenue,
+    totalTaxCollected
+  };
+}
+
 // Helper function to calculate Retained Earnings (Laba Ditahan) from all previous years
 async function calculatePreviousYearsRetainedEarnings(tenantId: number, startOfYear: Date): Promise<number> {
   const endDate = new Date(startOfYear.getTime() - 1);
@@ -16042,13 +16286,14 @@ app.get('/api/finance/reports/profit-loss', tenantMiddleware, async (req: Reques
     });
 
     // 3. Aggregate Data
-    const salesRevenueByCategory: Record<string, number> = {};
     const otherIncomeByCategory: Record<string, number> = {};
-    let totalSalesRevenue = 0;
     let totalOtherIncome = 0;
-    let totalTaxCollected = 0;
 
-    // Fetch all sales for Accrual Basis Revenue
+    // Run COGS self-heal/backfill FIRST so accrualSales reads fresh Sale.totalCogs
+    // Use endDateWIB - 1ms so inclusive <= matches accrualSales lt: endDateWIB strictly
+    const calculatedCogsFromSales = await calculateSalesCOGS(tenantId, startDateWIB, new Date(endDateWIB.getTime() - 1), selectedBranchId);
+
+    // Fetch all sales for Accrual Basis Revenue & FnB Type breakdown (minimal select for speed & low RAM)
     const accrualSales = await prisma.sale.findMany({
       where: {
         companyId: tenantId,
@@ -16056,31 +16301,41 @@ app.get('/api/finance/reports/profit-loss', tenantMiddleware, async (req: Reques
         status: { notIn: ['CANCELLED', 'PENDING', 'RETURNED', 'VOID'] },
         ...branchFilter
       },
-      include: { SaleItem: true, SaleReturn: true }
-    });
-
-    accrualSales.forEach(sale => {
-      // Calculate omzet as sum of items total (to exactly match POS Profitability) minus any partial returns
-      const rawAmount = sale.SaleItem && sale.SaleItem.length > 0
-        ? sale.SaleItem.reduce((sum: number, item: any) => sum + (Number(item.total) || 0), 0)
-        : sale.totalAmount; // fallback
-      const refundedAmount = sale.SaleReturn?.reduce((sum: number, r: any) => sum + (Number(r.totalRefundAmount) || 0), 0) || 0;
-      let amount = Math.max(0, rawAmount - refundedAmount);
-
-      const catName = sale.saleType === 'POS' ? 'Penjualan POS' : 'Penjualan Produk';
-
-      if (sale.taxRate && sale.taxRate > 0) {
-        // Collect tax if any
-        if (sale.taxAmount && sale.taxAmount > 0) {
-          totalTaxCollected += sale.taxAmount;
-        } else {
-          totalTaxCollected += amount * (sale.taxRate / (100 + sale.taxRate));
+      select: {
+        totalAmount: true,
+        totalCogs: true,
+        saleType: true,
+        taxRate: true,
+        taxAmount: true,
+        SaleItem: {
+          select: {
+            productId: true,
+            quantity: true,
+            total: true
+          }
+        },
+        SaleReturn: {
+          select: {
+            totalRefundAmount: true,
+            SaleReturnItem: {
+              select: {
+                productId: true,
+                quantity: true,
+                total: true
+              }
+            }
+          }
         }
       }
-
-      salesRevenueByCategory[catName] = (salesRevenueByCategory[catName] || 0) + amount;
-      totalSalesRevenue += amount;
     });
+
+    const fnbBreakdown = await computeSalesFnbBreakdown(
+      tenantId,
+      accrualSales,
+      calculatedCogsFromSales,
+      'HPP Terjual (Calc)'
+    );
+    const { salesRevenueByCategory, salesCogsByCategory, totalSalesRevenue, totalTaxCollected } = fnbBreakdown;
 
     incomes.forEach(inc => {
       const catName = inc.category?.name || 'Uncategorized';
@@ -16142,8 +16397,7 @@ app.get('/api/finance/reports/profit-loss', tenantMiddleware, async (req: Reques
       }
     });
 
-    // 4. Calculate Detailed COGS based on Sales in high-performance batch (solves PnL N+1 timeout)
-    const calculatedCogsFromSales = await calculateSalesCOGS(tenantId, startDateWIB, endDateWIB, selectedBranchId);
+    // 4. Total COGS & Gross Profit (calculatedCogsFromSales already computed & broken down by FnB Type above)
     const totalCOGS = calculatedCogsFromSales + manualCOGS;
     const grossProfit = totalSalesRevenue - totalCOGS;
 
@@ -16195,6 +16449,11 @@ app.get('/api/finance/reports/profit-loss', tenantMiddleware, async (req: Reques
       return result;
     };
 
+    const mergedCogsCategories: Record<string, number> = { ...roundRecord(cogsByCategory) };
+    Object.entries(roundRecord(salesCogsByCategory)).forEach(([k, v]) => {
+      mergedCogsCategories[k] = round2((mergedCogsCategories[k] || 0) + v);
+    });
+
     res.json({
       period: { month, year },
       revenue: {
@@ -16203,9 +16462,11 @@ app.get('/api/finance/reports/profit-loss', tenantMiddleware, async (req: Reques
         taxCollected: round2(totalTaxCollected)
       },
       cogs: {
-        categories: { ...roundRecord(cogsByCategory), "HPP Terjual (Calc)": round2(calculatedCogsFromSales) },
+        categories: mergedCogsCategories,
         total: round2(totalCOGS),
-        detail: "HPP dihitung otomatis berdasarkan resep dan volume penjualan"
+        detail: fnbBreakdown.hasFnbSplit
+          ? "HPP dihitung otomatis berdasarkan resep, volume penjualan, dan FnB Type produk"
+          : "HPP dihitung otomatis berdasarkan resep dan volume penjualan"
       },
       grossProfit: round2(grossProfit),
       opex: {
@@ -16258,13 +16519,14 @@ app.get('/api/finance/reports/profit-loss/export', tenantMiddleware, async (req:
       include: { category: true }
     });
 
-    const salesRevenueByCategory: Record<string, number> = {};
     const otherIncomeByCategory: Record<string, number> = {};
-    let totalSalesRevenue = 0;
     let totalOtherIncome = 0;
-    let totalTaxCollected = 0;
 
-    // Fetch all sales for Accrual Basis Revenue
+    // Run COGS self-heal/backfill FIRST so accrualSales reads fresh Sale.totalCogs
+    // Use endDateWIB - 1ms so inclusive <= matches accrualSales lt: endDateWIB strictly
+    const calculatedCogsFromSales = await calculateSalesCOGS(tenantId, startDateWIB, new Date(endDateWIB.getTime() - 1), selectedBranchId);
+
+    // Fetch all sales for Accrual Basis Revenue & FnB Type breakdown (minimal select for speed & low RAM)
     const accrualSales = await prisma.sale.findMany({
       where: {
         companyId: tenantId,
@@ -16272,30 +16534,41 @@ app.get('/api/finance/reports/profit-loss/export', tenantMiddleware, async (req:
         status: { notIn: ['CANCELLED', 'PENDING', 'RETURNED', 'VOID'] },
         ...branchFilter
       },
-      include: { SaleItem: true, SaleReturn: true }
-    });
-
-    accrualSales.forEach(sale => {
-      // Calculate omzet as sum of items total (to exactly match POS Profitability) minus any partial returns
-      const rawAmount = sale.SaleItem && sale.SaleItem.length > 0
-        ? sale.SaleItem.reduce((sum: number, item: any) => sum + (Number(item.total) || 0), 0)
-        : sale.totalAmount; // fallback
-      const refundedAmount = sale.SaleReturn?.reduce((sum: number, r: any) => sum + (Number(r.totalRefundAmount) || 0), 0) || 0;
-      let amount = Math.max(0, rawAmount - refundedAmount);
-
-      const catName = sale.saleType === 'POS' ? 'Penjualan POS' : 'Penjualan Produk';
-
-      if (sale.taxRate && sale.taxRate > 0) {
-        if (sale.taxAmount && sale.taxAmount > 0) {
-          totalTaxCollected += sale.taxAmount;
-        } else {
-          totalTaxCollected += amount * (sale.taxRate / (100 + sale.taxRate));
+      select: {
+        totalAmount: true,
+        totalCogs: true,
+        saleType: true,
+        taxRate: true,
+        taxAmount: true,
+        SaleItem: {
+          select: {
+            productId: true,
+            quantity: true,
+            total: true
+          }
+        },
+        SaleReturn: {
+          select: {
+            totalRefundAmount: true,
+            SaleReturnItem: {
+              select: {
+                productId: true,
+                quantity: true,
+                total: true
+              }
+            }
+          }
         }
       }
-
-      salesRevenueByCategory[catName] = (salesRevenueByCategory[catName] || 0) + amount;
-      totalSalesRevenue += amount;
     });
+
+    const fnbBreakdown = await computeSalesFnbBreakdown(
+      tenantId,
+      accrualSales,
+      calculatedCogsFromSales,
+      'HPP Terjual (Otomatis)'
+    );
+    const { salesRevenueByCategory, salesCogsByCategory, totalSalesRevenue, totalTaxCollected } = fnbBreakdown;
 
     incomes.forEach(inc => {
       const catName = inc.category?.name || 'Uncategorized';
@@ -16357,8 +16630,7 @@ app.get('/api/finance/reports/profit-loss/export', tenantMiddleware, async (req:
       }
     });
 
-    // Calculate B2B / Retail Sales COGS in high performance batch (solves export timeout)
-    const calculatedCogsFromSales = await calculateSalesCOGS(tenantId, startDateWIB, endDateWIB, selectedBranchId);
+    // Total COGS & Gross Profit (calculatedCogsFromSales already computed & broken down by FnB Type above)
     const totalCOGS = calculatedCogsFromSales + manualCOGS;
     const grossProfit = totalSalesRevenue - totalCOGS;
 
@@ -16448,12 +16720,14 @@ app.get('/api/finance/reports/profit-loss/export', tenantMiddleware, async (req:
     worksheet.getCell(`A${currentRow}`).value = 'BEBAN POKOK PENJUALAN (HPP)';
     worksheet.getCell(`A${currentRow}`).font = { bold: true };
     currentRow++;
-    Object.entries(finalCogs).forEach(([cat, amt]) => {
+    const mergedCogsForExcel: Record<string, number> = { ...finalCogs };
+    Object.entries(roundRecord(salesCogsByCategory)).forEach(([cat, amt]) => {
+      mergedCogsForExcel[cat] = round2((mergedCogsForExcel[cat] || 0) + amt);
+    });
+    Object.entries(mergedCogsForExcel).forEach(([cat, amt]) => {
       worksheet.addRow([cat, '', amt]);
       currentRow++;
     });
-    worksheet.addRow(['HPP Terjual (Otomatis)', '', round2(calculatedCogsFromSales)]);
-    currentRow++;
     worksheet.addRow(['Total HPP', '', round2(totalCOGS)]);
     worksheet.getRow(currentRow).font = { bold: true };
     currentRow += 2;
@@ -22713,11 +22987,17 @@ app.get('/api/sales', tenantMiddleware, async (req: Request, res: Response) => {
              COALESCE(c.name, s."customerName") as "customerName", 
              fa.name as "accountName",
              u.name as "salespersonName",
-             (s."totalAmount" - COALESCE((SELECT SUM(sr."totalRefundAmount") FROM "SaleReturn" sr WHERE sr."saleId" = s.id), 0)) as "netTotalAmount"
+             (s."totalAmount" - COALESCE(sr."totalRefund", 0)) as "netTotalAmount"
       FROM "Sale" s
       LEFT JOIN "Customer" c ON s."customerId" = c.id
       LEFT JOIN "FinancialAccount" fa ON s."accountId" = fa.id
       LEFT JOIN "User" u ON s."salespersonId" = u.id
+      LEFT JOIN (
+        SELECT "saleId", SUM("totalRefundAmount") as "totalRefund"
+        FROM "SaleReturn"
+        WHERE "companyId" = ${tenantId}
+        GROUP BY "saleId"
+      ) sr ON sr."saleId" = s.id
       WHERE ${filterRes.whereClause}
       ORDER BY s."date" DESC
     `, ...filterRes.queryParams);
@@ -22770,6 +23050,7 @@ app.get('/api/pos/analytics/salespersons', tenantMiddleware, async (req: Request
       LEFT JOIN (
         SELECT "saleId", SUM("totalRefundAmount") as "totalRefund"
         FROM "SaleReturn"
+        WHERE "companyId" = ${tenantId}
         GROUP BY "saleId"
       ) sr ON sr."saleId" = s.id
       WHERE ${filterRes.whereClause}
@@ -22822,6 +23103,7 @@ app.get('/api/pos/analytics/summary', tenantMiddleware, async (req: Request, res
       LEFT JOIN (
         SELECT "saleId", SUM("totalRefundAmount") as "totalRefund"
         FROM "SaleReturn"
+        WHERE "companyId" = ${tenantId}
         GROUP BY "saleId"
       ) sr ON sr."saleId" = s.id
       WHERE ${filterRes.whereClause}
@@ -22890,6 +23172,7 @@ app.get('/api/pos/analytics/comprehensive', tenantMiddleware, async (req: Reques
       LEFT JOIN (
         SELECT "saleId", SUM("totalRefundAmount") as "totalRefund"
         FROM "SaleReturn"
+        WHERE "companyId" = ${tenantId}
         GROUP BY "saleId"
       ) sr ON sr."saleId" = s.id
       WHERE ${filterRes.whereClause}
@@ -22908,6 +23191,7 @@ app.get('/api/pos/analytics/comprehensive', tenantMiddleware, async (req: Reques
       LEFT JOIN (
         SELECT "saleId", SUM("totalRefundAmount") as "totalRefund"
         FROM "SaleReturn"
+        WHERE "companyId" = ${tenantId}
         GROUP BY "saleId"
       ) sr ON sr."saleId" = s.id
       WHERE ${filterRes.whereClause}
@@ -22945,6 +23229,7 @@ app.get('/api/pos/analytics/comprehensive', tenantMiddleware, async (req: Reques
       LEFT JOIN (
         SELECT "saleId", SUM("totalRefundAmount") as "totalRefund"
         FROM "SaleReturn"
+        WHERE "companyId" = ${tenantId}
         GROUP BY "saleId"
       ) sr ON sr."saleId" = s.id
       WHERE ${filterRes.whereClause}
@@ -23228,6 +23513,7 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
       LEFT JOIN (
         SELECT "saleId", SUM("totalRefundAmount") as "totalRefund"
         FROM "SaleReturn"
+        WHERE "companyId" = ${tenantId}
         GROUP BY "saleId"
       ) sr ON sr."saleId" = s.id
       ${whereClause}
