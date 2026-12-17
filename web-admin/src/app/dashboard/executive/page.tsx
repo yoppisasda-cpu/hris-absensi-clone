@@ -104,10 +104,10 @@ export default function ExecutiveDashboard() {
   if (loading) {
     return (
       <DashboardLayout>
-        <div className="flex h-[80vh] items-center justify-center bg-slate-50/50 rounded-3xl animate-pulse">
+        <div className="flex h-[80vh] items-center justify-center bg-slate-900/40 border border-white/10 rounded-3xl animate-pulse">
             <div className="text-center">
-                <Sparkles className="h-12 w-12 text-blue-500 animate-spin mx-auto mb-4" />
-                <p className="text-slate-500 font-black tracking-widest uppercase">Building Executive Insights...</p>
+                <Sparkles className="h-12 w-12 text-blue-400 animate-spin mx-auto mb-4" />
+                <p className="text-slate-300 font-black tracking-widest uppercase">Building Executive Insights...</p>
             </div>
         </div>
       </DashboardLayout>
@@ -118,24 +118,24 @@ export default function ExecutiveDashboard() {
     <div className={`min-h-screen transition-all duration-700 ${isTVMode ? 'bg-slate-950 p-12 text-white' : 'p-6'}`}>
       
       {/* Header Area */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-8 mb-12">
-        <div className="flex items-center gap-6">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-8 mb-10">
+        <div className="flex items-center gap-5">
           {!isTVMode && (
               <button 
                 onClick={() => router.back()} 
-                className="p-3 bg-white border border-slate-200 rounded-2xl hover:bg-slate-50 transition-all shadow-sm"
+                className="p-3 bg-slate-900/80 border border-white/10 rounded-2xl hover:bg-slate-800 transition-all shadow-sm text-slate-300 hover:text-white"
               >
-                <ArrowLeft className="h-5 w-5 text-slate-600" />
+                <ArrowLeft className="h-5 w-5" />
               </button>
           )}
           <div>
             <div className="flex items-center gap-3">
-                <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${isTVMode ? 'bg-blue-500/20 text-blue-400' : 'bg-blue-100 text-blue-700'}`}>Executive View</span>
-                <span className="h-1 w-1 rounded-full bg-slate-300" />
-                <span className={`text-xs font-bold ${isTVMode ? 'text-slate-500' : 'text-slate-400'}`}>{new Date().toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</span>
+                <span className="px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-blue-500/15 border border-blue-500/30 text-blue-300">Executive View</span>
+                <span className="h-1 w-1 rounded-full bg-slate-500" />
+                <span className="text-xs font-bold text-slate-400">{new Date().toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</span>
             </div>
-            <h1 className={`text-4xl font-black tracking-tighter mt-2 ${isTVMode ? 'text-white' : 'text-slate-900'}`}>
-                {companyName} <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-600 to-indigo-600">Intelligence</span>
+            <h1 className="text-3xl md:text-4xl font-black tracking-tighter mt-2 text-white">
+                {companyName} <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-indigo-400">Intelligence</span>
             </h1>
           </div>
         </div>
@@ -143,11 +143,7 @@ export default function ExecutiveDashboard() {
         <div className="flex items-center gap-4">
             <button 
                 onClick={toggleTVMode}
-                className={`flex items-center gap-3 px-6 py-3 rounded-2xl font-black transition-all active:scale-95 shadow-xl ${
-                    isTVMode 
-                    ? 'bg-slate-800 text-white hover:bg-slate-700' 
-                    : 'bg-slate-900 text-white hover:shadow-slate-500/20'
-                }`}
+                className="flex items-center gap-3 px-6 py-3 rounded-2xl font-black transition-all active:scale-95 shadow-xl bg-slate-800/90 border border-white/10 text-white hover:bg-slate-700"
             >
                 {isTVMode ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}
                 {isTVMode ? 'EXIT TV MODE' : 'ENTER TV MODE'}
@@ -156,10 +152,14 @@ export default function ExecutiveDashboard() {
       </div>
 
       {/* NEW: AI PREDICTIVE RADAR */}
-      {!isTVMode && <ExecutiveForecast />}
+      {!isTVMode && (
+        <div className="mb-8">
+          <ExecutiveForecast />
+        </div>
+      )}
 
       {/* Main Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         {/* KPI: LIQUIDITY */}
         <ExecutiveCard 
             title="Total Liquidity" 
@@ -167,7 +167,7 @@ export default function ExecutiveDashboard() {
             icon={<Wallet className="h-6 w-6" />}
             className={isTVMode ? 'bg-slate-900/50 border-white/10' : ''}
         >
-            <div className={`mt-4 text-4xl font-black tracking-tight ${isTVMode ? 'text-white' : 'text-slate-900'}`}>
+            <div className="mt-4 text-2xl xl:text-3xl font-black tracking-tight text-white tabular-nums break-words">
                 {formatCurrency(summary?.totalBalance || 0)}
             </div>
             <p className="text-slate-400 text-sm mt-2 font-medium">Dana siap pakai di seluruh akun.</p>
@@ -180,11 +180,13 @@ export default function ExecutiveDashboard() {
             icon={<TrendingUp className="h-6 w-6" />}
             className={isTVMode ? 'bg-slate-900/50 border-white/10' : ''}
         >
-            <div className={`mt-4 text-4xl font-black tracking-tight ${summary?.monthlyProfit >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
+            <div className={`mt-4 text-2xl xl:text-3xl font-black tracking-tight tabular-nums break-words ${(summary?.monthlyProfit || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                 {formatCurrency(summary?.monthlyProfit || 0)}
             </div>
-            <div className="mt-3 flex items-center gap-2">
-                <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-black uppercase">Healthy</span>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+                <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase border ${(summary?.monthlyProfit || 0) >= 0 ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' : 'bg-rose-500/15 border-rose-500/30 text-rose-300'}`}>
+                    {(summary?.monthlyProfit || 0) >= 0 ? 'Healthy' : 'Defisit'}
+                </span>
                 <span className="text-slate-400 text-xs font-bold italic">Berdasarkan arus kas riil.</span>
             </div>
         </ExecutiveCard>
@@ -196,18 +198,18 @@ export default function ExecutiveDashboard() {
             icon={<Users className="h-6 w-6" />}
             className={isTVMode ? 'bg-slate-900/50 border-white/10' : ''}
         >
-            <div className={`mt-4 text-4xl font-black tracking-tight ${isTVMode ? 'text-white' : 'text-slate-900'}`}>
+            <div className="mt-4 text-3xl xl:text-4xl font-black tracking-tight text-white tabular-nums">
                 {Math.round((summary?.presentCount / summary?.totalEmployees) * 100) || 0}%
             </div>
-            <div className="mt-4 w-full bg-slate-200/50 rounded-full h-2.5 overflow-hidden">
+            <div className="mt-4 w-full bg-white/10 rounded-full h-2.5 overflow-hidden">
                 <div 
-                    className="bg-indigo-600 h-full rounded-full transition-all duration-1000" 
-                    style={{ width: `${(summary?.presentCount / summary?.totalEmployees) * 100 || 0}%` }} 
+                    className="bg-indigo-500 h-full rounded-full transition-all duration-1000" 
+                    style={{ width: `${Math.min(100, (summary?.presentCount / summary?.totalEmployees) * 100 || 0)}%` }} 
                 />
             </div>
-            <p className="text-slate-400 text-xs mt-3 flex items-center gap-2">
-                <CheckCircle2 className="h-3 w-3 text-emerald-500" />
-                {summary?.presentCount} dari {summary?.totalEmployees} staf hadir hari ini.
+            <p className="text-slate-300 text-xs mt-3 flex items-center gap-2">
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                {summary?.presentCount || 0} dari {summary?.totalEmployees || 0} staf hadir hari ini.
             </p>
         </ExecutiveCard>
 
@@ -218,11 +220,11 @@ export default function ExecutiveDashboard() {
             icon={<BarChart3 className="h-6 w-6" />}
             className={isTVMode ? 'bg-slate-900/50 border-white/10' : ''}
         >
-            <div className={`mt-4 text-4xl font-black tracking-tight ${isTVMode ? 'text-white' : 'text-slate-900'}`}>
+            <div className="mt-4 text-2xl xl:text-3xl font-black tracking-tight text-white tabular-nums break-words">
                 {formatCurrency(summary?.inventoryValue || 0)}
             </div>
             <div className="mt-3 flex items-center gap-2">
-                <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${invData?.stockBalance < 0 ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'}`}>
+                <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase border ${invData?.stockBalance < 0 ? 'bg-red-500/15 border-red-500/30 text-red-300' : 'bg-blue-500/15 border-blue-500/30 text-blue-300'}`}>
                     {invData?.stockBalance || 0} Unit Tersedia
                 </span>
             </div>
@@ -243,7 +245,7 @@ export default function ExecutiveDashboard() {
               {!isMounted ? (
                 <div className="flex flex-col items-center gap-3 animate-pulse">
                   <div className="h-8 w-8 border-2 border-blue-500/20 border-t-blue-500 rounded-full animate-spin" />
-                  <p className="text-[10px] font-black text-slate-700 uppercase tracking-widest italic">Initializing Canvas...</p>
+                  <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest italic">Initializing Canvas...</p>
                 </div>
               ) : finData.length === 0 ? (
                 <div className="text-center p-12 bg-slate-900/20 rounded-3xl border border-dashed border-white/5 w-full">
@@ -262,15 +264,15 @@ export default function ExecutiveDashboard() {
                         <stop offset="95%" stopColor="#f43f5e" stopOpacity={0}/>
                       </linearGradient>
                     </defs>
-                    <XAxis dataKey="date" stroke={isTVMode ? '#64748b' : '#94a3b8'} fontSize={12} tickLine={false} axisLine={false} />
-                    <YAxis stroke={isTVMode ? '#64748b' : '#94a3b8'} fontSize={10} tickLine={false} axisLine={false} tickFormatter={(v) => `Rp${(v/1000000).toFixed(1)}M`} />
+                    <XAxis dataKey="date" stroke="#94a3b8" fontSize={12} tickLine={false} axisLine={false} />
+                    <YAxis stroke="#94a3b8" fontSize={10} tickLine={false} axisLine={false} tickFormatter={(v) => `Rp${(v/1000000).toFixed(1)}M`} />
                     <Tooltip 
                         contentStyle={{ 
-                            backgroundColor: isTVMode ? '#0f172a' : '#fff', 
+                            backgroundColor: '#0f172a', 
                             borderRadius: '16px', 
-                            border: 'none', 
-                            boxShadow: '0 20px 50px rgba(0,0,0,0.1)',
-                            color: isTVMode ? '#fff' : '#000'
+                            border: '1px solid rgba(255,255,255,0.1)', 
+                            boxShadow: '0 20px 50px rgba(0,0,0,0.4)',
+                            color: '#fff'
                         }} 
                     />
                     <Area type="monotone" dataKey="revenue" stroke="#10b981" strokeWidth={4} fillOpacity={1} fill="url(#colorRevenue)" />
@@ -302,8 +304,8 @@ export default function ExecutiveDashboard() {
                                     <Zap className="h-5 w-5" />
                                 </div>
                                 <div>
-                                    <p className={`text-sm font-black uppercase tracking-tight ${isTVMode ? 'text-white' : 'text-slate-900'}`}>{insight.message}</p>
-                                    <p className="text-xs text-slate-400 mt-1 leading-relaxed font-medium">{insight.detail}</p>
+                                    <p className="text-sm font-black uppercase tracking-tight text-white">{insight.message}</p>
+                                    <p className="text-xs text-slate-300 mt-1 leading-relaxed font-medium">{insight.detail}</p>
                                 </div>
                             </div>
                         ))
