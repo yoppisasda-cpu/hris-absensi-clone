@@ -48,6 +48,7 @@ interface EmployeeSummary {
     jobTitle?: string | null;
     isActive?: boolean;
     isAttendanceExempt?: boolean;
+    includeInPayroll?: boolean;
     branch?: { id: number; name: string } | null;
     shift?: { id: number; name?: string; startTime?: string; endTime?: string } | null;
 }
@@ -307,6 +308,7 @@ export default function AttendancePage() {
     const eligibleEmployees = employees.filter(emp =>
         emp.isActive !== false &&
         emp.isAttendanceExempt !== true &&
+        emp.includeInPayroll !== false &&
         emp.role !== 'SUPERADMIN' &&
         emp.role !== 'POS_VIEWER' &&
         emp.name !== 'Aivola Owner'
@@ -1204,7 +1206,7 @@ export default function AttendancePage() {
                                         className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
                                     >
                                         <option value="">-- Pilih Karyawan --</option>
-                                        {employees.map((emp) => (
+                                        {employees.filter(emp => emp.includeInPayroll !== false).map((emp) => (
                                             <option key={emp.id} value={emp.id}>
                                                 {emp.name} ({emp.email})
                                             </option>

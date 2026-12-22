@@ -6730,6 +6730,7 @@ app.get('/api/attendance', tenantMiddleware, async (req: Request, res: Response)
     const attendances = await prisma.attendance.findMany({
       where: {
         ...baseWhere,
+        user: { includeInPayroll: true },
         clockIn: {
           gte: targetDate,
           lt: nextDate,
@@ -6751,6 +6752,7 @@ app.get('/api/attendance', tenantMiddleware, async (req: Request, res: Response)
         where: {
           companyId: tenantId,
           status: 'APPROVED',
+          user: { includeInPayroll: true },
           startDate: { lte: leaveWindowEnd },
           endDate: { gte: leaveWindowStart },
         },
