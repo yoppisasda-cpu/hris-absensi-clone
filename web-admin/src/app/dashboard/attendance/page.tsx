@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import DashboardLayout from "@/components/layout/DashboardLayout";
 import api from '@/lib/api';
-import { FileSpreadsheet, Download, Calendar, User, Clock, Search, Smile, Meh, Frown, AlertCircle, TrendingUp, ShieldCheck, ShieldAlert, Shield, Printer, X, Plus, Pencil, Trash2 } from 'lucide-react';
+import { FileSpreadsheet, Download, Calendar, User, Clock, Search, Smile, Meh, Frown, AlertCircle, TrendingUp, ShieldCheck, ShieldAlert, Shield, Printer, X, Plus, Pencil, Trash2, UserX, CheckCircle2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
 interface Attendance {
@@ -39,6 +39,19 @@ interface Attendance {
     leaveReason?: string;
 }
 
+interface EmployeeSummary {
+    id: number;
+    name: string;
+    email: string;
+    role?: string;
+    division?: string | null;
+    jobTitle?: string | null;
+    isActive?: boolean;
+    isAttendanceExempt?: boolean;
+    branch?: { id: number; name: string } | null;
+    shift?: { id: number; name?: string; startTime?: string; endTime?: string } | null;
+}
+
 export default function AttendancePage() {
     const [attendances, setAttendances] = useState<Attendance[]>([]);
     const [isLoading, setIsLoading] = useState(true);
@@ -55,9 +68,12 @@ export default function AttendancePage() {
     );
     const [isExportingRange, setIsExportingRange] = useState(false);
     const [isExportingDaily, setIsExportingDaily] = useState(false);
+    const [activeTab, setActiveTab] = useState<'RECORDED' | 'NOT_CLOCKED_IN'>('RECORDED');
 
     // Manual / Edit Attendance Modal State
-    const [employees, setEmployees] = useState<{ id: number; name: string; email: string }[]>([]);
+    const [employees, setEmployees] = useState<EmployeeSummary[]>([]);
+    const [isLoadingEmployees, setIsLoadingEmployees] = useState(true);
+    const [employeesError, setEmployeesError] = useState('');
     const [isManualModalOpen, setIsManualModalOpen] = useState(false);
     const [editingAttendance, setEditingAttendance] = useState<Attendance | null>(null);
     const [isSubmittingManual, setIsSubmittingManual] = useState(false);
@@ -84,14 +100,26 @@ export default function AttendancePage() {
         return parts.replace('.', ':');
     };
 
+    const normalizeTimeInput = (t?: string | null, fallback = '08:00') => {
+        if (!t) return fallback;
+        const m = String(t).trim().match(/^(\d{1,2}):(\d{2})/);
+        if (!m) return fallback;
+        return `${m[1].padStart(2, '0')}:${m[2]}`;
+    };
+
     const fetchEmployees = async () => {
         try {
+            setIsLoadingEmployees(true);
+            setEmployeesError('');
             const res = await api.get('/users?limit=1000');
             const list = Array.isArray(res.data) ? res.data : (res.data?.users || []);
             list.sort((a: any, b: any) => String(a.name || '').localeCompare(String(b.name || '')));
             setEmployees(list);
         } catch (err) {
             console.error('Gagal memuat daftar karyawan:', err);
+            setEmployeesError('Gagal memuat daftar karyawan aktif.');
+        } finally {
+            setIsLoadingEmployees(false);
         }
     };
 
@@ -99,14 +127,14 @@ export default function AttendancePage() {
         fetchEmployees();
     }, []);
 
-    const openCreateManualModal = () => {
+    const openCreateManualModal = (prefillEmp?: EmployeeSummary) => {
         setEditingAttendance(null);
         setManualForm({
-            userId: '',
+            userId: prefillEmp ? String(prefillEmp.id) : '',
             date: selectedDate,
             endDate: selectedDate,
-            clockInTime: '08:00',
-            clockOutTime: '17:00',
+            clockInTime: normalizeTimeInput(prefillEmp?.shift?.startTime, '08:00'),
+            clockOutTime: normalizeTimeInput(prefillEmp?.shift?.endTime, '17:00'),
             status: 'PRESENT',
             reason: ''
         });
@@ -276,14 +304,43 @@ export default function AttendancePage() {
         { wch: 15 }  // Out Lng
     ];
 
+    const eligibleEmployees = employees.filter(emp =>
+        emp.isActive !== false &&
+        emp.isAttendanceExempt !== true &&
+        emp.role !== 'SUPERADMIN' &&
+        emp.role !== 'POS_VIEWER' &&
+        emp.name !== 'Aivola Owner'
+    );
+    const recordedUserIdSet = new Set(attendances.map(a => Number(a.userId)));
+    const notClockedInEmployees = eligibleEmployees.filter(emp => !recordedUserIdSet.has(Number(emp.id)));
+    const recordedEligibleCount = eligibleEmployees.length - notClockedInEmployees.length;
+
+    const normalizedQuery = searchQuery.trim().toLowerCase();
+    const filteredAttendances = attendances.filter(a =>
+        !normalizedQuery ||
+        (a.user?.name || '').toLowerCase().includes(normalizedQuery) ||
+        (a.user?.email || '').toLowerCase().includes(normalizedQuery)
+    );
+    const filteredNotClockedIn = notClockedInEmployees.filter(emp =>
+        !normalizedQuery ||
+        (emp.name || '').toLowerCase().includes(normalizedQuery) ||
+        (emp.email || '').toLowerCase().includes(normalizedQuery) ||
+        (emp.division || '').toLowerCase().includes(normalizedQuery) ||
+        (emp.jobTitle || '').toLowerCase().includes(normalizedQuery) ||
+        (emp.branch?.name || '').toLowerCase().includes(normalizedQuery)
+    );
+
     const handleExportExcel = async () => {
         if (isExportingDaily) return;
         try {
             setIsExportingDaily(true);
             const response = await api.get(`/attendance?date=${selectedDate}&includeLeaves=true`);
             const dailyData: Attendance[] = response.data || [];
-            if (dailyData.length === 0) {
-                alert('Tidak ada data absensi atau cuti pada tanggal ini.');
+            const dailyRecordedIds = new Set(dailyData.map(a => Number(a.userId)));
+            const dailyNotClockedIn = eligibleEmployees.filter(emp => !dailyRecordedIds.has(Number(emp.id)));
+
+            if (dailyData.length === 0 && dailyNotClockedIn.length === 0) {
+                alert('Tidak ada data absensi atau karyawan pada tanggal ini.');
                 return;
             }
 
@@ -293,14 +350,52 @@ export default function AttendancePage() {
                 return new Date(a.clockIn).getTime() - new Date(b.clockIn).getTime();
             });
 
-            const exportData = dailyData.map(mapAttendanceToExcelRow);
-            const worksheet = XLSX.utils.json_to_sheet(exportData);
-            worksheet['!cols'] = attendanceExcelColWidths;
+            const fileDate = selectedDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
+            const displayDate = new Date(`${fileDate}T00:00:00+07:00`).toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta' });
 
             const workbook = XLSX.utils.book_new();
-            XLSX.utils.book_append_sheet(workbook, worksheet, "Laporan Absensi");
 
-            const fileDate = selectedDate || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
+            if (dailyData.length > 0) {
+                const exportData = dailyData.map(mapAttendanceToExcelRow);
+                const worksheet = XLSX.utils.json_to_sheet(exportData);
+                worksheet['!cols'] = attendanceExcelColWidths;
+                XLSX.utils.book_append_sheet(workbook, worksheet, "Laporan Absensi");
+            } else {
+                const emptySheet = XLSX.utils.json_to_sheet([{
+                    'Nama Karyawan': '-',
+                    'Tanggal': displayDate,
+                    'Status Presensi': 'Belum ada absensi tercatat'
+                }]);
+                XLSX.utils.book_append_sheet(workbook, emptySheet, "Laporan Absensi");
+            }
+
+            if (dailyNotClockedIn.length > 0) {
+                const notClockedInRows = dailyNotClockedIn.map(emp => ({
+                    'Nama Karyawan': emp.name || '-',
+                    'Email': emp.email || '-',
+                    'Tanggal': displayDate,
+                    'Divisi': emp.division || '-',
+                    'Jabatan': emp.jobTitle || '-',
+                    'Cabang': emp.branch?.name || '-',
+                    'Shift': emp.shift?.startTime
+                        ? `${emp.shift.name ? `${emp.shift.name} ` : ''}(${emp.shift.startTime}${emp.shift.endTime ? ` - ${emp.shift.endTime}` : ''})`
+                        : '-',
+                    'Status': 'Belum Absen'
+                }));
+                const notClockedInSheet = XLSX.utils.json_to_sheet(notClockedInRows);
+                notClockedInSheet['!cols'] = [
+                    { wch: 25 }, // Nama Karyawan
+                    { wch: 25 }, // Email
+                    { wch: 12 }, // Tanggal
+                    { wch: 18 }, // Divisi
+                    { wch: 20 }, // Jabatan
+                    { wch: 20 }, // Cabang
+                    { wch: 24 }, // Shift
+                    { wch: 15 }  // Status
+                ];
+                XLSX.utils.book_append_sheet(workbook, notClockedInSheet, "Belum Absen");
+            }
+
             XLSX.writeFile(workbook, `Laporan_Absensi_${fileDate}.xlsx`);
         } catch (err) {
             console.error(err);
@@ -311,7 +406,7 @@ export default function AttendancePage() {
     };
 
     const handleExportRange = async () => {
-        if (!exportStartDate || !exportEndDate || isExportingRange) return;
+        if (!exportStartDate || !exportEndDate || isExportingRange || isLoadingEmployees) return;
         if (exportStartDate > exportEndDate) {
             alert('Tanggal mulai tidak boleh lebih besar dari tanggal selesai.');
             return;
@@ -321,26 +416,172 @@ export default function AttendancePage() {
             const response = await api.get(`/attendance?startDate=${exportStartDate}&endDate=${exportEndDate}&includeLeaves=true`);
             const rangeData: Attendance[] = response.data || [];
 
-            if (rangeData.length === 0) {
-                alert(`Tidak ada data absensi atau cuti pada periode ${exportStartDate} s/d ${exportEndDate}.`);
+            // Bangun daftar tanggal kalender lengkap dari exportStartDate s/d exportEndDate (WIB)
+            const [sy, sm, sd] = exportStartDate.split('-').map(Number);
+            const [ey, em, ed] = exportEndDate.split('-').map(Number);
+            const endUtc = Date.UTC(ey, em - 1, ed);
+            const dateList: { dateStr: string; displayDate: string }[] = [];
+            for (let cur = Date.UTC(sy, sm - 1, sd); cur <= endUtc; cur += 24 * 60 * 60 * 1000) {
+                const dt = new Date(cur);
+                const dateStr = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+                const displayDate = new Date(`${dateStr}T00:00:00+07:00`).toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta' });
+                dateList.push({ dateStr, displayDate });
+            }
+
+            // Gabungkan seluruh karyawan wajib absen + karyawan mana pun yang punya log di periode ini (mis. resign/exempt)
+            const empMap = new Map<number, EmployeeSummary>();
+            for (const emp of eligibleEmployees) {
+                empMap.set(Number(emp.id), emp);
+            }
+            for (const att of rangeData) {
+                const uid = Number(att.userId);
+                if (!empMap.has(uid)) {
+                    const fromAll = employees.find(e => Number(e.id) === uid);
+                    empMap.set(uid, fromAll || {
+                        id: uid,
+                        name: att.user?.name || '-',
+                        email: att.user?.email || '-'
+                    });
+                }
+            }
+
+            const sortedEmployees = Array.from(empMap.values()).sort((a, b) => {
+                const nameCmp = (a.name || '').toLowerCase().localeCompare((b.name || '').toLowerCase());
+                if (nameCmp !== 0) return nameCmp;
+                return Number(a.id) - Number(b.id);
+            });
+
+            if (sortedEmployees.length === 0 || dateList.length === 0) {
+                alert(`Tidak ada data absensi atau karyawan pada periode ${exportStartDate} s/d ${exportEndDate}.`);
                 return;
             }
 
-            // Urutkan data berdasarkan: Nama Karyawan (A-Z), lalu Tanggal (Lama -> Baru)
-            rangeData.sort((a, b) => {
-                const nameCmp = (a.user?.name || '').toLowerCase().localeCompare((b.user?.name || '').toLowerCase());
-                if (nameCmp !== 0) return nameCmp;
-                return new Date(a.clockIn).getTime() - new Date(b.clockIn).getTime();
-            });
+            // Kelompokkan log per (userId, tanggal WIB)
+            const recordsByUserDate = new Map<string, Attendance[]>();
+            for (const att of rangeData) {
+                const dStr = getJakartaDateStr(att.clockIn);
+                const key = `${Number(att.userId)}_${dStr}`;
+                const list = recordsByUserDate.get(key);
+                if (list) list.push(att);
+                else recordsByUserDate.set(key, [att]);
+            }
+            for (const list of recordsByUserDate.values()) {
+                list.sort((a, b) => new Date(a.clockIn).getTime() - new Date(b.clockIn).getTime());
+            }
 
-            const exportData = rangeData.map(mapAttendanceToExcelRow);
+            const exportData: Record<string, any>[] = [];
+            const summaryRows: Record<string, any>[] = [];
+
+            for (const emp of sortedEmployees) {
+                let hadirTepatWaktu = 0;
+                let terlambat = 0;
+                let cuti = 0;
+                let sakit = 0;
+                let alpa = 0;
+                let kosong = 0;
+                let totalLateMinutes = 0;
+
+                for (const { dateStr, displayDate } of dateList) {
+                    const dayRecs = recordsByUserDate.get(`${Number(emp.id)}_${dateStr}`);
+                    if (dayRecs && dayRecs.length > 0) {
+                        for (const rec of dayRecs) {
+                            exportData.push(mapAttendanceToExcelRow(rec));
+                        }
+                        // Hitung status harian per tanggal agar tidak double-count & 100% konsisten dengan mapAttendanceToExcelRow
+                        const isSickRec = (r: Attendance) => Boolean((r.isLeave && r.leaveType === 'SICK') || r.status === 'SICK');
+                        const isLeaveOnlyRec = (r: Attendance) => Boolean((r.isLeave && r.leaveType !== 'SICK') || r.status === 'LEAVE');
+                        const isAbsentRec = (r: Attendance) => !r.isLeave && r.status === 'ABSENT';
+                        const isPresentOrLateRec = (r: Attendance) => !isSickRec(r) && !isLeaveOnlyRec(r) && !isAbsentRec(r);
+
+                        const hasPresentOrLate = dayRecs.some(isPresentOrLateRec);
+                        const hasLate = dayRecs.some(r => isPresentOrLateRec(r) && r.status === 'LATE');
+                        const hasSick = dayRecs.some(isSickRec);
+                        const hasLeave = dayRecs.some(isLeaveOnlyRec);
+                        const hasAbsent = dayRecs.some(isAbsentRec);
+
+                        if (hasPresentOrLate) {
+                            if (hasLate) terlambat++;
+                            else hadirTepatWaktu++;
+                            for (const rec of dayRecs) {
+                                if (isPresentOrLateRec(rec)) {
+                                    totalLateMinutes += Number(rec.lateMinutes || 0);
+                                }
+                            }
+                        } else if (hasSick) {
+                            sakit++;
+                        } else if (hasLeave) {
+                            cuti++;
+                        } else if (hasAbsent) {
+                            alpa++;
+                        }
+                    } else {
+                        kosong++;
+                        exportData.push({
+                            'Nama Karyawan': emp.name || '-',
+                            'Email': emp.email || '-',
+                            'Tanggal': displayDate,
+                            'Jam Masuk': '',
+                            'Jam Keluar': '',
+                            'Mood': '',
+                            'Status Presensi': '',
+                            'Keterangan': '',
+                            'Menit Terlambat': '',
+                            'Menit Pulang Cepat': '',
+                            'Kecocokan Wajah (%)': '',
+                            'ID Perangkat': '',
+                            'Fraud Score': '',
+                            'Suspicious': '',
+                            'In Lat': '',
+                            'In Lng': '',
+                            'Out Lat': '',
+                            'Out Lng': ''
+                        });
+                    }
+                }
+
+                summaryRows.push({
+                    'Nama Karyawan': emp.name || '-',
+                    'Email': emp.email || '-',
+                    'Divisi': emp.division || '-',
+                    'Jabatan': emp.jobTitle || '-',
+                    'Cabang': emp.branch?.name || '-',
+                    'Total Hari Periode': dateList.length,
+                    'Hadir Tepat Waktu': hadirTepatWaktu,
+                    'Terlambat': terlambat,
+                    'Total Masuk': hadirTepatWaktu + terlambat,
+                    'Cuti': cuti,
+                    'Sakit': sakit,
+                    'Tidak Hadir': alpa,
+                    'Kosong / Off': kosong,
+                    'Total Menit Terlambat': totalLateMinutes
+                });
+            }
 
             const worksheet = XLSX.utils.json_to_sheet(exportData);
             worksheet['!cols'] = attendanceExcelColWidths;
 
+            const summarySheet = XLSX.utils.json_to_sheet(summaryRows);
+            summarySheet['!cols'] = [
+                { wch: 25 }, // Nama Karyawan
+                { wch: 25 }, // Email
+                { wch: 18 }, // Divisi
+                { wch: 20 }, // Jabatan
+                { wch: 20 }, // Cabang
+                { wch: 18 }, // Total Hari Periode
+                { wch: 18 }, // Hadir Tepat Waktu
+                { wch: 12 }, // Terlambat
+                { wch: 13 }, // Total Masuk
+                { wch: 10 }, // Cuti
+                { wch: 10 }, // Sakit
+                { wch: 13 }, // Tidak Hadir
+                { wch: 14 }, // Kosong / Off
+                { wch: 22 }  // Total Menit Terlambat
+            ];
+
             const workbook = XLSX.utils.book_new();
             const sheetName = `Absensi_${exportStartDate.slice(2)}_${exportEndDate.slice(2)}`;
             XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
+            XLSX.utils.book_append_sheet(workbook, summarySheet, 'Rekap Periode');
 
             XLSX.writeFile(workbook, `Laporan_Absensi_${exportStartDate}_sd_${exportEndDate}.xlsx`);
         } catch (err: any) {
@@ -440,7 +681,7 @@ export default function AttendancePage() {
                         />
                     </div>
                     <button
-                        onClick={openCreateManualModal}
+                        onClick={() => openCreateManualModal()}
                         className="flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-bold text-white hover:bg-indigo-500 transition shadow-lg shadow-indigo-500/20"
                     >
                         <Plus className="h-4 w-4" />
@@ -484,7 +725,7 @@ export default function AttendancePage() {
                         />
                         <button
                             onClick={handleExportRange}
-                            disabled={isExportingRange || !exportStartDate || !exportEndDate}
+                            disabled={isExportingRange || isLoadingEmployees || !exportStartDate || !exportEndDate}
                             className="flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1 text-sm font-medium text-white hover:bg-indigo-700 transition disabled:opacity-50 disabled:cursor-wait"
                         >
                             {isExportingRange ? (
@@ -498,7 +739,7 @@ export default function AttendancePage() {
 
                     <button
                         onClick={handleExportExcel}
-                        disabled={isLoading || isExportingDaily}
+                        disabled={isLoading || isLoadingEmployees || isExportingDaily}
                         className="flex items-center justify-center gap-2 rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 transition disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                         {isExportingDaily ? (
@@ -531,8 +772,168 @@ export default function AttendancePage() {
                 ))}
             </div>
 
+            {/* Tab Switcher: Tercatat vs Belum Absen */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 print:hidden">
+                <div className="inline-flex items-center gap-1.5 p-1 bg-slate-900/70 border border-slate-700 rounded-2xl w-fit">
+                    <button
+                        type="button"
+                        onClick={() => setActiveTab('RECORDED')}
+                        className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all ${
+                            activeTab === 'RECORDED'
+                                ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-500/20'
+                                : 'text-slate-400 hover:text-white'
+                        }`}
+                    >
+                        <CheckCircle2 className="h-4 w-4" />
+                        Tercatat
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                            activeTab === 'RECORDED' ? 'bg-white/20 text-white' : 'bg-slate-800 text-slate-300'
+                        }`}>
+                            {attendances.length}
+                        </span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setActiveTab('NOT_CLOCKED_IN')}
+                        className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all ${
+                            activeTab === 'NOT_CLOCKED_IN'
+                                ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/20'
+                                : 'text-slate-400 hover:text-white'
+                        }`}
+                    >
+                        <UserX className="h-4 w-4" />
+                        Belum Absen
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                            activeTab === 'NOT_CLOCKED_IN'
+                                ? 'bg-slate-950/20 text-slate-950'
+                                : employeesError
+                                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                                    : notClockedInEmployees.length > 0
+                                        ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                                        : 'bg-emerald-500/20 text-emerald-300'
+                        }`}>
+                            {isLoadingEmployees ? '...' : employeesError ? '!' : notClockedInEmployees.length}
+                        </span>
+                    </button>
+                </div>
+
+                {!isLoadingEmployees && !employeesError && eligibleEmployees.length > 0 && (
+                    <div className="text-[11px] font-bold text-slate-400 flex flex-wrap items-center gap-2">
+                        <span>Wajib Absen: <strong className="text-white">{eligibleEmployees.length}</strong></span>
+                        <span className="text-slate-700">•</span>
+                        <span>Tercatat: <strong className="text-emerald-400">{recordedEligibleCount}</strong></span>
+                        <span className="text-slate-700">•</span>
+                        <span>Belum: <strong className={notClockedInEmployees.length > 0 ? 'text-amber-400' : 'text-emerald-400'}>{notClockedInEmployees.length}</strong></span>
+                    </div>
+                )}
+            </div>
+
             <div className="bg-slate-900/50 rounded-[32px] border border-slate-700 overflow-hidden shadow-sm backdrop-blur-xl">
-                {isLoading ? (
+                {activeTab === 'NOT_CLOCKED_IN' ? (
+                    (isLoading || isLoadingEmployees) ? (
+                        <div className="flex h-64 items-center justify-center">
+                            <div className="h-8 w-8 animate-spin rounded-full border-4 border-amber-500 border-t-transparent"></div>
+                        </div>
+                    ) : (error || employeesError) ? (
+                        <div className="flex h-64 flex-col items-center justify-center p-6 text-center text-red-400 gap-3">
+                            <p className="text-lg font-black uppercase italic tracking-tighter">Terjadi Kesalahan</p>
+                            <p className="text-xs font-bold uppercase tracking-widest opacity-80">{employeesError || error}</p>
+                            {employeesError && (
+                                <button
+                                    type="button"
+                                    onClick={fetchEmployees}
+                                    className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition"
+                                >
+                                    Coba Lagi
+                                </button>
+                            )}
+                        </div>
+                    ) : eligibleEmployees.length === 0 ? (
+                        <div className="flex h-64 flex-col items-center justify-center p-6 text-center">
+                            <User className="h-12 w-12 text-slate-700 mb-3" />
+                            <p className="text-lg font-black italic tracking-tighter text-slate-300 uppercase mb-1">Belum Ada Karyawan Wajib Absen</p>
+                            <p className="text-xs font-medium text-slate-500">Tidak ditemukan karyawan aktif yang wajib melakukan absensi.</p>
+                        </div>
+                    ) : filteredNotClockedIn.length === 0 ? (
+                        <div className="flex h-64 flex-col items-center justify-center p-6 text-center">
+                            {notClockedInEmployees.length === 0 ? (
+                                <>
+                                    <CheckCircle2 className="h-12 w-12 text-emerald-400 mb-3" />
+                                    <p className="text-lg font-black italic tracking-tighter text-emerald-300 uppercase mb-1">Semua Karyawan Sudah Tercatat</p>
+                                    <p className="text-xs font-medium text-slate-400">Seluruh karyawan wajib absen sudah memiliki log kehadiran, cuti, sakit, atau alpa pada tanggal ini.</p>
+                                </>
+                            ) : (
+                                <>
+                                    <Search className="h-12 w-12 text-slate-800 mb-4" />
+                                    <p className="text-xl font-black italic tracking-tighter text-slate-300 uppercase mb-1">Tidak ada hasil ditemukan</p>
+                                    <p className="text-[10px] font-bold text-slate-600 uppercase tracking-widest">Tidak ada karyawan belum absen yang cocok dengan &quot;{searchQuery}&quot;</p>
+                                </>
+                            )}
+                        </div>
+                    ) : (
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left text-sm">
+                                <thead className="bg-[#050505] border-b border-slate-800 text-slate-500 uppercase text-[10px] font-black tracking-[0.2em]">
+                                    <tr>
+                                        <th className="px-6 py-5">Karyawan</th>
+                                        <th className="px-4 py-5">Divisi / Jabatan</th>
+                                        <th className="px-4 py-5">Cabang</th>
+                                        <th className="px-4 py-5">Jadwal Shift</th>
+                                        <th className="px-4 py-5 text-center">Status</th>
+                                        <th className="px-6 py-5 text-center print:hidden">Aksi Cepat</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-800 transition-all">
+                                    {filteredNotClockedIn.map((emp) => (
+                                        <tr key={emp.id} className="hover:bg-slate-800/50 transition-colors">
+                                            <td className="px-6 py-4">
+                                                <div className="flex flex-col">
+                                                    <span className="font-black italic text-white uppercase tracking-tighter text-xs">{emp.name || '-'}</span>
+                                                    <span className="text-[10px] text-slate-400 font-medium">{emp.email || '-'}</span>
+                                                </div>
+                                            </td>
+                                            <td className="px-4 py-4">
+                                                <div className="flex flex-col">
+                                                    <span className="text-xs font-bold text-slate-200">{emp.division || '-'}</span>
+                                                    <span className="text-[10px] text-slate-500">{emp.jobTitle || '-'}</span>
+                                                </div>
+                                            </td>
+                                            <td className="px-4 py-4 text-xs font-semibold text-slate-300">
+                                                {emp.branch?.name || '-'}
+                                            </td>
+                                            <td className="px-4 py-4">
+                                                {emp.shift?.startTime ? (
+                                                    <div className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-300 bg-indigo-500/10 border border-indigo-500/20 px-2.5 py-1 rounded-lg">
+                                                        <Clock className="h-3.5 w-3.5" />
+                                                        <span>{emp.shift.name ? `${emp.shift.name} • ` : ''}{emp.shift.startTime}{emp.shift.endTime ? ` - ${emp.shift.endTime}` : ''}</span>
+                                                    </div>
+                                                ) : (
+                                                    <span className="text-xs text-slate-500">-</span>
+                                                )}
+                                            </td>
+                                            <td className="px-4 py-4 text-center">
+                                                <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                                    Belum Absen
+                                                </span>
+                                            </td>
+                                            <td className="px-6 py-4 text-center print:hidden">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => openCreateManualModal(emp)}
+                                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/30 text-xs font-bold transition-all"
+                                                    title="Input Hadir / Alpa / Sakit / Cuti untuk karyawan ini"
+                                                >
+                                                    <Plus className="h-3.5 w-3.5" />
+                                                    Input Manual
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )
+                ) : isLoading ? (
                     <div className="flex h-64 items-center justify-center">
                         <div className="h-8 w-8 animate-spin rounded-full border-4 border-indigo-500 border-t-transparent"></div>
                     </div>
@@ -541,14 +942,13 @@ export default function AttendancePage() {
                         <p className="text-lg font-black uppercase italic tracking-tighter mb-2">Terjadi Kesalahan</p>
                         <p className="text-xs font-bold uppercase tracking-widest opacity-70">{error}</p>
                     </div>
-                ) : attendances.filter(a =>
-                    (a.user?.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-                    (a.user?.email || '').toLowerCase().includes(searchQuery.toLowerCase())
-                ).length === 0 ? (
+                ) : filteredAttendances.length === 0 ? (
                     <div className="flex h-64 flex-col items-center justify-center p-6 text-center">
                         <Search className="h-12 w-12 text-slate-800 mb-4" />
                         <p className="text-xl font-black italic tracking-tighter text-slate-300 uppercase mb-1">Tidak ada hasil ditemukan</p>
-                        <p className="text-[10px] font-bold text-slate-600 uppercase tracking-widest">Tidak ada data absensi yang cocok dengan &quot;{searchQuery}&quot;</p>
+                        <p className="text-[10px] font-bold text-slate-600 uppercase tracking-widest">
+                            {searchQuery ? `Tidak ada data absensi yang cocok dengan "${searchQuery}"` : 'Belum ada data absensi tercatat pada tanggal ini.'}
+                        </p>
                     </div>
                 ) : (
                     <div className="overflow-x-auto">
@@ -569,10 +969,7 @@ export default function AttendancePage() {
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800 transition-all">
-                                {attendances.filter(a =>
-                                    (a.user?.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-                                    (a.user?.email || '').toLowerCase().includes(searchQuery.toLowerCase())
-                                ).map((att) => {
+                                {filteredAttendances.map((att) => {
                                     const isLeaveRow = Boolean(att.isLeave || att.status === 'LEAVE' || att.status === 'SICK');
                                     const isAbsentRow = att.status === 'ABSENT';
                                     const isSickRow = isLeaveRow && (att.leaveType === 'SICK' || att.status === 'SICK');
