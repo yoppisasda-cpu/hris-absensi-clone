@@ -86,7 +86,7 @@ export default function SalesPage() {
     };
 
     const months = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
-    const years = Array.from({length: 5}, (_, i) => new Date().getFullYear() - i);
+    const years = Array.from({ length: 6 }, (_, i) => new Date().getFullYear() + 1 - i);
 
     return (
         <DashboardLayout>

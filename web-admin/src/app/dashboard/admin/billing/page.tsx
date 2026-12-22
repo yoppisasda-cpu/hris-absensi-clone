@@ -100,8 +100,9 @@ export default function AdminBillingPage() {
                             onChange={(e) => setGenYear(parseInt(e.target.value))}
                             className="text-sm font-medium bg-slate-50 border-none rounded-lg focus:ring-2 focus:ring-indigo-500"
                         >
-                            <option value={2025}>2025</option>
-                            <option value={2026}>2026</option>
+                            {Array.from({ length: 4 }, (_, i) => new Date().getFullYear() + 1 - i).map(y => (
+                                <option key={y} value={y}>{y}</option>
+                            ))}
                         </select>
                     </div>
                     <button 

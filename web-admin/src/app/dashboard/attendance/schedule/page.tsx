@@ -212,8 +212,9 @@ export default function SchedulingMatrixPage() {
                     onChange={e => setFilterYear(parseInt(e.target.value))}
                     className="bg-slate-800 border border-slate-700 text-white text-sm rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-indigo-500/20"
                 >
-                    <option value={2026}>2026</option>
-                    <option value={2025}>2025</option>
+                    {Array.from({ length: 4 }, (_, i) => new Date().getFullYear() + 1 - i).map(y => (
+                        <option key={y} value={y}>{y}</option>
+                    ))}
                 </select>
 
                 <select 

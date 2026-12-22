@@ -126,8 +126,8 @@ export default function JournalPage() {
                                 className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all bg-white"
                             >
                                 <option value="all">Semua Tahun</option>
-                                {[...Array(5)].map((_, i) => {
-                                    const year = new Date().getFullYear() - i;
+                                {[...Array(6)].map((_, i) => {
+                                    const year = new Date().getFullYear() + 1 - i;
                                     return <option key={year} value={year}>{year}</option>;
                                 })}
                             </select>
