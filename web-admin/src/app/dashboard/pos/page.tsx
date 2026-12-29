@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback, memo } from "react";
 import DashboardLayout from "@/components/layout/DashboardLayout";
 import api from "@/lib/api";
 import { 
@@ -60,6 +60,67 @@ interface Product {
     fnbType?: string;
     customizations?: any[];
 }
+
+const PosProductCard = memo(function PosProductCard({
+    product,
+    qtyInCart,
+    onAdd
+}: {
+    product: Product;
+    qtyInCart: number;
+    onAdd: (product: Product) => void;
+}) {
+    return (
+        <div
+            onClick={() => onAdd(product)}
+            className="group relative flex flex-col bg-slate-900/75 border border-white/10 rounded-[28px] p-5 cursor-pointer hover:border-blue-500/40 transition-colors active:scale-95 overflow-hidden"
+        >
+            <div className="aspect-square w-full rounded-2xl bg-slate-950/70 mb-4 flex items-center justify-center overflow-hidden border border-white/5 group-hover:border-blue-500/20 transition-colors relative">
+                {product.image ? (
+                    <img
+                        src={product.image}
+                        alt={product.name}
+                        loading="lazy"
+                        decoding="async"
+                        className="w-full h-full object-cover opacity-90 group-hover:opacity-100"
+                    />
+                ) : (
+                    <div className="flex flex-col items-center gap-2">
+                        <Tag className="h-10 w-10 text-slate-800 group-hover:text-blue-500/50 transition-colors" />
+                        <span className="text-[8px] font-black text-slate-800 tracking-tighter uppercase whitespace-nowrap">NO_MEDIA_SOURCE</span>
+                    </div>
+                )}
+                {/* Stock Indicator Overlay (tanpa backdrop-blur/animate-pulse agar ringan di PC kasir) */}
+                <div className="absolute top-2 left-2 px-2.5 py-1 bg-slate-950/90 rounded-lg border border-white/10">
+                    <span className={`text-[8px] font-black uppercase tracking-widest ${product.stock < 10 ? 'text-red-400' : 'text-slate-400'}`}>
+                        STK: {product.stock}
+                    </span>
+                </div>
+            </div>
+            <div className="flex-1 flex flex-col justify-between">
+                <div>
+                    <p className="text-[9px] font-black text-blue-500 uppercase tracking-widest bg-blue-500/10 border border-blue-500/20 inline-block px-2 py-0.5 rounded-full mb-2 italic">
+                        {product.category?.name || 'GENERAL'}
+                    </p>
+                    <h3 className="font-black text-white text-xs leading-tight line-clamp-2 uppercase tracking-tight group-hover:text-blue-400 transition-colors">{product.name}</h3>
+                </div>
+                <div className="flex items-end justify-between mt-4">
+                    <p className="font-black text-lg text-white italic tracking-tighter">
+                        Rp {product.price.toLocaleString()}
+                    </p>
+                    <div className="h-8 w-8 rounded-xl bg-white/5 border border-white/5 flex items-center justify-center text-slate-500 group-hover:bg-blue-600 group-hover:text-white group-hover:border-blue-500 transition-colors">
+                        <Plus className="h-4 w-4 stroke-[3px]" />
+                    </div>
+                </div>
+            </div>
+            {qtyInCart > 0 && (
+                <div className="absolute top-3 right-3 bg-blue-600 text-white w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-black shadow-lg border-2 border-slate-900">
+                    {qtyInCart}
+                </div>
+            )}
+        </div>
+    );
+});
 
 const isBeverageItem = (item: any) => {
     if (item.fnbType === 'BEVERAGE') return true;
@@ -236,6 +297,13 @@ export default function POSPage() {
     const [updatingOrderId, setUpdatingOrderId] = useState<number | null>(null);
     const isFirstMobileFetch = useRef(true);
     const prevMobileCountRef = useRef(0);
+    const lastPendingSigRef = useRef<string>('');
+    const lastMobileSigRef = useRef<string>('');
+    const lastAgentConfigSigRef = useRef<string>('');
+    const sharedAudioCtxRef = useRef<AudioContext | null>(null);
+    const customerDisplayChannelRef = useRef<BroadcastChannel | null>(null);
+    const latestBroadcastFnRef = useRef<() => void>(() => {});
+    const suppressAutoBroadcastUntilRef = useRef<number>(0);
 
     // SHIFT CLOSING (TUTUP KASIR)
     const [showClosingModal, setShowClosingModal] = useState(false);
@@ -397,11 +465,32 @@ export default function POSPage() {
         }
     };
 
+    const getSharedAudioContext = () => {
+        if (typeof window === 'undefined') return null;
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtx) return null;
+        if (!sharedAudioCtxRef.current || sharedAudioCtxRef.current.state === 'closed') {
+            sharedAudioCtxRef.current = new AudioCtx();
+        }
+        if (sharedAudioCtxRef.current.state === 'suspended') {
+            sharedAudioCtxRef.current.resume().catch(() => {});
+        }
+        return sharedAudioCtxRef.current;
+    };
+
+    useEffect(() => {
+        return () => {
+            if (sharedAudioCtxRef.current && sharedAudioCtxRef.current.state !== 'closed') {
+                sharedAudioCtxRef.current.close().catch(() => {});
+            }
+            sharedAudioCtxRef.current = null;
+        };
+    }, []);
+
     const playChime = () => {
         try {
-            const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-            if (!AudioCtx) return;
-            const ctx = new AudioCtx();
+            const ctx = getSharedAudioContext();
+            if (!ctx) return;
             const osc = ctx.createOscillator();
             const gain = ctx.createGain();
             osc.type = 'sine';
@@ -433,9 +522,14 @@ export default function POSPage() {
                     const data = await res.json();
                     agentBaseUrlRef.current = host;
                     agentFailStreakRef.current = 0;
-                    setPrintAgentOnline(true);
-                    setAgentVersion(data.version || '1.0.0');
-                    setAgentConfig(data.config);
+                    setPrintAgentOnline(prev => (prev ? prev : true));
+                    const nextVersion = data.version || '1.0.0';
+                    setAgentVersion(prev => (prev === nextVersion ? prev : nextVersion));
+                    const configSig = JSON.stringify(data.config || null);
+                    if (configSig !== lastAgentConfigSigRef.current) {
+                        lastAgentConfigSigRef.current = configSig;
+                        setAgentConfig(data.config);
+                    }
 
                     // Simpan URL agent yang aktif agar komponen lain (seperti closing modal) bisa memakainya
                     if (typeof window !== 'undefined') {
@@ -482,7 +576,7 @@ export default function POSPage() {
         // Debounce status offline: baru ubah ke OFF setelah 2x gagal berturut-turut agar blip sesaat tidak menjatuhkan cetak ke Browser Print
         agentFailStreakRef.current += 1;
         if (agentFailStreakRef.current >= 2) {
-            setPrintAgentOnline(false);
+            setPrintAgentOnline(prev => (prev ? false : prev));
         }
     };
 
@@ -627,17 +721,18 @@ export default function POSPage() {
             if (savedStoreFooter) setReceiptStoreFooter(savedStoreFooter);
         }
         checkPrintAgent();
-        const interval = setInterval(checkPrintAgent, 12000);
+        const interval = setInterval(() => {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            checkPrintAgent();
+        }, 20000);
         return () => clearInterval(interval);
     }, []);
 
-    // Audio Alert saat printer gagal mencetak (Web Audio API)
+    // Audio Alert saat printer gagal mencetak (Web Audio API - pakai shared AudioContext agar tidak bocor memori)
     const playPrinterAlertSound = () => {
         try {
-            if (typeof window === 'undefined') return;
-            const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-            if (!AudioCtx) return;
-            const ctx = new AudioCtx();
+            const ctx = getSharedAudioContext();
+            if (!ctx) return;
             const now = ctx.currentTime;
             
             // Double warning beep (520Hz & 880Hz)
@@ -1058,7 +1153,11 @@ export default function POSPage() {
 
             isFirstPendingFetch.current = false;
             prevPendingCountRef.current = data.length;
-            setPendingBills(data);
+            const nextSig = JSON.stringify(data);
+            if (!isSilent || nextSig !== lastPendingSigRef.current) {
+                lastPendingSigRef.current = nextSig;
+                setPendingBills(data);
+            }
         } catch (e) {
             if (!isSilent) console.error("Gagal mengambil pending bills:", e);
         }
@@ -1084,7 +1183,11 @@ export default function POSPage() {
 
             isFirstMobileFetch.current = false;
             prevMobileCountRef.current = data.length;
-            setActiveMobileOrders(data);
+            const nextSig = JSON.stringify(data);
+            if (!isSilent || nextSig !== lastMobileSigRef.current) {
+                lastMobileSigRef.current = nextSig;
+                setActiveMobileOrders(data);
+            }
         } catch (e) {
             if (!isSilent) console.error("Gagal mengambil pesanan mobile aktif:", e);
         } finally {
@@ -1445,7 +1548,15 @@ export default function POSPage() {
         });
     }, [products, searchTerm, selectedCategory]);
 
-    const addToCart = (product: Product, withModifiers: any = null) => {
+    const cartQtyMap = useMemo(() => {
+        const m = new Map<number, number>();
+        for (const item of cart) {
+            m.set(item.id, (m.get(item.id) || 0) + item.qty);
+        }
+        return m;
+    }, [cart]);
+
+    const addToCart = useCallback((product: Product, withModifiers: any = null) => {
         if (product.trackStock !== false && product.stock <= 0) {
             toast.error("Stok habis!");
             return;
@@ -1477,7 +1588,7 @@ export default function POSPage() {
             }
             return [...prev, { ...product, qty: 1, modifiers: withModifiers, cartId: Date.now().toString() + Math.random().toString() }];
         });
-    };
+    }, []);
 
     const updateQty = (cartId: string, delta: number) => {
         setCart(prev => {
@@ -1570,6 +1681,9 @@ export default function POSPage() {
 
     // Customer Display Broadcaster
     const broadcastToCustomerDisplay = (overridePayload?: any) => {
+        if (overridePayload) {
+            suppressAutoBroadcastUntilRef.current = Date.now() + 250;
+        }
         const payload = overridePayload || {
             type: 'CART_UPDATE',
             tenantName: companyName,
@@ -1608,9 +1722,11 @@ export default function POSPage() {
             } : null
         };
 
-        // 1. BroadcastChannel API (Native local sync)
+        // 1. BroadcastChannel API (Pakai 1 channel persisten agar tidak buka-tutup tiap ketikan)
         try {
-            if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+            if (customerDisplayChannelRef.current) {
+                customerDisplayChannelRef.current.postMessage(payload);
+            } else if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
                 const channel = new BroadcastChannel('aivola_customer_display');
                 channel.postMessage(payload);
                 channel.close();
@@ -1626,20 +1742,27 @@ export default function POSPage() {
         } catch (e) {}
     };
 
-    // Auto-broadcast on any cart or checkout state changes
+    latestBroadcastFnRef.current = () => broadcastToCustomerDisplay();
+
+    // Debounce broadcast agar ketikan cepat nama/catatan tidak spam localStorage di main thread
     useEffect(() => {
-        broadcastToCustomerDisplay();
+        const timer = setTimeout(() => {
+            if (Date.now() < suppressAutoBroadcastUntilRef.current) return;
+            latestBroadcastFnRef.current();
+        }, 120);
+        return () => clearTimeout(timer);
     }, [cart, subtotal, discountAmount, voucherDiscountAmount, taxAmount, finalTotalAmount, selectedAccount, customerName, saleType, showReceipt, lastSale, companyName, companyLogo, products]);
 
-    // Listen for sync requests from newly opened customer display
+    // Buka 1 BroadcastChannel persisten saat mount untuk mendengarkan REQUEST_SYNC dari layar pelanggan
     useEffect(() => {
         let channel: BroadcastChannel | null = null;
         try {
             if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
                 channel = new BroadcastChannel('aivola_customer_display');
+                customerDisplayChannelRef.current = channel;
                 channel.onmessage = (event) => {
                     if (event.data?.type === 'REQUEST_SYNC') {
-                        broadcastToCustomerDisplay();
+                        latestBroadcastFnRef.current();
                     }
                 };
             }
@@ -1647,8 +1770,9 @@ export default function POSPage() {
 
         return () => {
             if (channel) channel.close();
+            customerDisplayChannelRef.current = null;
         };
-    }, [cart, subtotal, discountAmount, voucherDiscountAmount, taxAmount, finalTotalAmount, selectedAccount, customerName, saleType, showReceipt, lastSale, companyName, companyLogo, products]);
+    }, []);
 
     const handleApplyVoucher = async (overrideCode?: string) => {
         const codeToApply = overrideCode || voucherCode;
@@ -1954,7 +2078,7 @@ export default function POSPage() {
             <div className="flex flex-col lg:flex-row h-[calc(100vh-140px)] gap-8 overflow-hidden p-2">
                 
                 {/* LEFT: Product Section */}
-                <div className="flex-1 flex flex-col min-w-0 bg-slate-900/40 rounded-[40px] border border-white/5 shadow-2xl overflow-hidden backdrop-blur-xl group">
+                <div className="flex-1 flex flex-col min-w-0 bg-slate-900/90 rounded-[40px] border border-white/10 shadow-xl overflow-hidden group">
                     {/* Header: Search & Filter */}
                     <div className="p-6 lg:p-8 border-b border-white/5 space-y-6 bg-slate-950/30">
                         <div className="flex flex-col 2xl:flex-row 2xl:items-center justify-between gap-4">
@@ -1990,7 +2114,7 @@ export default function POSPage() {
                                     <Clock className="h-3.5 w-3.5" />
                                     <span>Pending</span>
                                     {pendingBills.length > 0 && (
-                                        <span className="bg-amber-500 text-slate-950 font-black text-[9px] px-1.5 py-0.5 rounded-full min-w-[18px] text-center shadow-md animate-pulse">
+                                        <span className="bg-amber-500 text-slate-950 font-black text-[9px] px-1.5 py-0.5 rounded-full min-w-[18px] text-center shadow-md">
                                             {pendingBills.length}
                                         </span>
                                     )}
@@ -2003,7 +2127,7 @@ export default function POSPage() {
                                     <Smartphone className="h-3.5 w-3.5" />
                                     <span>Mobile</span>
                                     {activeMobileOrders.length > 0 && (
-                                        <span className="bg-sky-500 text-slate-950 font-black text-[9px] px-1.5 py-0.5 rounded-full min-w-[18px] text-center shadow-md animate-pulse">
+                                        <span className="bg-sky-500 text-slate-950 font-black text-[9px] px-1.5 py-0.5 rounded-full min-w-[18px] text-center shadow-md">
                                             {activeMobileOrders.length}
                                         </span>
                                     )}
@@ -2028,7 +2152,7 @@ export default function POSPage() {
                                             : "bg-slate-800/40 hover:bg-slate-800/60 border-white/10 text-slate-400"
                                     }`}
                                 >
-                                    <Printer className={`h-3.5 w-3.5 ${printAgentOnline ? "text-emerald-400 animate-pulse" : "text-slate-500"}`} />
+                                    <Printer className={`h-3.5 w-3.5 ${printAgentOnline ? "text-emerald-400" : "text-slate-500"}`} />
                                     <span>
                                         {printAgentOnline ? "LAN Print: ON" : "LAN Print: OFF"}
                                     </span>
@@ -2096,52 +2220,12 @@ export default function POSPage() {
                         ) : filteredProducts.length > 0 ? (
                             <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-6">
                                 {filteredProducts.map(product => (
-                                    <div 
+                                    <PosProductCard
                                         key={product.id}
-                                        onClick={() => addToCart(product)}
-                                        className="group relative flex flex-col bg-slate-900/50 border border-white/5 rounded-[32px] p-5 cursor-pointer hover:shadow-2xl hover:shadow-blue-500/10 hover:border-blue-500/30 transition-all active:scale-95 overflow-hidden"
-                                    >
-                                        <div className="aspect-square w-full rounded-2xl bg-slate-950/50 mb-4 flex items-center justify-center overflow-hidden border border-white/5 group-hover:border-blue-500/20 transition-colors relative">
-                                            {product.image ? (
-                                                <img src={product.image} alt={product.name} className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700 opacity-90 group-hover:opacity-100" />
-                                            ) : (
-                                                <div className="flex flex-col items-center gap-2">
-                                                    <Tag className="h-10 w-10 text-slate-800 group-hover:text-blue-500/50 transition-colors group-hover:rotate-12 duration-500" />
-                                                    <span className="text-[8px] font-black text-slate-800 tracking-tighter uppercase whitespace-nowrap">NO_MEDIA_SOURCE</span>
-                                                </div>
-                                            )}
-                                            {/* Stock Indicator Overlay */}
-                                            <div className="absolute top-2 left-2 px-2.5 py-1 bg-black/60 backdrop-blur-md rounded-lg border border-white/10">
-                                                <span className={`text-[8px] font-black uppercase tracking-widest ${product.stock < 10 ? 'text-red-500 animate-pulse' : 'text-slate-400'}`}>
-                                                    STK: {product.stock}
-                                                </span>
-                                            </div>
-                                        </div>
-                                        <div className="flex-1 flex flex-col justify-between">
-                                            <div>
-                                                <p className="text-[9px] font-black text-blue-500 uppercase tracking-widest bg-blue-500/10 border border-blue-500/20 inline-block px-2 py-0.5 rounded-full mb-2 italic">
-                                                    {product.category?.name || 'GENERAL'}
-                                                </p>
-                                                <h3 className="font-black text-white text-xs leading-tight line-clamp-2 uppercase tracking-tight group-hover:text-blue-400 transition-colors duration-300">{product.name}</h3>
-                                            </div>
-                                            <div className="flex items-end justify-between mt-4">
-                                                <p className="font-black text-lg text-white italic tracking-tighter group-hover:scale-110 transition-transform origin-left text-glow-sm">
-                                                    Rp {product.price.toLocaleString()}
-                                                </p>
-                                                <div className="h-8 w-8 rounded-xl bg-white/5 border border-white/5 flex items-center justify-center text-slate-600 group-hover:bg-blue-600 group-hover:text-white group-hover:border-blue-500 transition-all shadow-inner">
-                                                    <Plus className="h-4 w-4 stroke-[3px]" />
-                                                </div>
-                                            </div>
-                                        </div>
-                                        {/* Overlay Badge */}
-                                        {cart.find(c => c.id === product.id) && (
-                                            <div className="absolute top-3 right-3 bg-blue-600 text-white w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-black shadow-2xl border-2 border-slate-900 animate-in zoom-in spin-in-90 duration-300">
-                                                {cart.find(c => c.id === product.id)?.qty}
-                                            </div>
-                                        )}
-                                        {/* Glass Glow */}
-                                        <div className="absolute inset-0 bg-gradient-to-tr from-blue-500/0 via-blue-500/0 to-blue-500/0 group-hover:to-blue-500/5 transition-all duration-500"></div>
-                                    </div>
+                                        product={product}
+                                        qtyInCart={cartQtyMap.get(product.id) || 0}
+                                        onAdd={addToCart}
+                                    />
                                 ))}
                             </div>
                         ) : (
@@ -2154,7 +2238,7 @@ export default function POSPage() {
                 </div>
 
                 {/* RIGHT: Cart & Checkout Section */}
-                <div className="w-full lg:w-[460px] xl:w-[500px] flex flex-col bg-slate-900 border border-white/5 rounded-[40px] shadow-[0_0_50px_rgba(0,0,0,0.5)] overflow-hidden text-white backdrop-blur-3xl relative shrink-0">
+                <div className="w-full lg:w-[460px] xl:w-[500px] flex flex-col bg-slate-900 border border-white/10 rounded-[40px] shadow-xl overflow-hidden text-white relative shrink-0">
                     {/* Header with Tabs */}
                     <div className="p-4 px-6 border-b border-white/5 bg-slate-950/70 flex items-center justify-between gap-3">
                         <div className="flex bg-slate-900 p-1 rounded-2xl border border-white/10 gap-1 flex-1">
@@ -2737,7 +2821,7 @@ export default function POSPage() {
 
             {/* DEDICATED FULL TOUCH-SCREEN CHECKOUT MODAL */}
             {showCheckoutModal && (
-                <div className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-6 bg-black/85 backdrop-blur-xl animate-in fade-in duration-200">
+                <div className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-6 bg-black/85">
                     <div className="bg-slate-900 border border-white/10 w-full max-w-4xl max-h-[92vh] rounded-[36px] shadow-2xl flex flex-col overflow-hidden text-white animate-in zoom-in-95 duration-200">
                         {/* Header Modal */}
                         <div className="p-5 px-7 border-b border-white/10 bg-slate-950/70 flex items-center justify-between shrink-0">
@@ -3052,7 +3136,7 @@ export default function POSPage() {
             
             {/* MODIFIER MODAL */}
             {modifierProduct && (
-                <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-[#050505]/95 backdrop-blur-2xl sm:p-4 animate-in fade-in duration-500">
+                <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-[#050505]/90 sm:p-4">
                     <div className="bg-slate-900 w-full sm:max-w-xl rounded-t-[48px] sm:rounded-[48px] shadow-[0_0_100px_rgba(59,130,246,0.1)] overflow-hidden animate-in slide-in-from-bottom-10 sm:zoom-in-95 duration-500 border border-white/5 flex flex-col max-h-[90vh]">
                         {/* Header */}
                         <div className="p-8 border-b border-white/5 bg-slate-950/30 flex justify-between items-center shrink-0">
@@ -3424,11 +3508,11 @@ export default function POSPage() {
                     </div>
 
                     {/* ON-SCREEN MODAL */}
-                    <div className="fixed inset-0 z-[160] flex items-center justify-center bg-[#050505]/95 backdrop-blur-2xl p-4 animate-in fade-in duration-500 print:hidden">
+                    <div className="fixed inset-0 z-[160] flex items-center justify-center bg-[#050505]/90 p-4 print:hidden">
                     <div className="bg-slate-900 w-full max-w-sm rounded-[48px] shadow-[0_0_100px_rgba(59,130,246,0.1)] overflow-hidden animate-in zoom-in-95 duration-500 border border-white/5">
                         <div className="p-10 text-center border-b border-dashed border-white/10 bg-slate-950/30">
                             <div className="w-20 h-20 bg-emerald-500/10 text-emerald-500 rounded-[32px] border border-emerald-500/20 flex items-center justify-center mx-auto mb-6 shadow-lg shadow-emerald-500/10">
-                                <CheckCircle2 className="h-10 w-10 stroke-[3px] animate-bounce" />
+                                <CheckCircle2 className="h-10 w-10 stroke-[3px]" />
                             </div>
                             <h3 className="text-2xl font-black italic tracking-tighter text-white uppercase text-glow-sm">Settle Success</h3>
                             <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest mt-2 italic">AUTH_TRANS_ID: {lastSale.invoiceNumber}</p>
@@ -3561,7 +3645,7 @@ export default function POSPage() {
             )}
             {/* SCAN QR MODAL */}
             {showScanModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85">
                     <div className="bg-slate-900 border border-white/10 w-full max-w-sm rounded-[32px] overflow-hidden shadow-2xl transform scale-100 animate-in zoom-in-95 duration-200">
                         <div className="p-8">
                             <div className="flex justify-between items-start mb-6">
@@ -3619,7 +3703,7 @@ export default function POSPage() {
 
             {/* HOLD BILL MODAL */}
             {showHoldModal && (
-                <div className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+                <div className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/85">
                     <div className="bg-slate-900 border border-white/10 w-full max-w-md rounded-[32px] overflow-hidden shadow-2xl p-6 text-white animate-in zoom-in-95 duration-200">
                         <div className="flex justify-between items-center mb-4 pb-3 border-b border-white/5">
                             <div className="flex items-center gap-2.5">
@@ -3757,7 +3841,7 @@ export default function POSPage() {
 
             {/* PRINT & RECEIPT SETTINGS MODAL */}
             {showAgentSettingsModal && (
-                <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+                <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-black/85">
                     <div className="bg-slate-900 border border-white/10 w-full max-w-xl max-h-[90vh] rounded-[36px] shadow-2xl flex flex-col overflow-hidden text-white animate-in zoom-in-95 duration-200">
                         {/* Header */}
                         <div className="p-6 border-b border-white/10 bg-slate-950/70 flex items-center justify-between shrink-0">
@@ -4149,7 +4233,7 @@ export default function POSPage() {
 
             {/* PENDING BILLS LIST MODAL */}
             {showPendingBillsModal && (
-                <div className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+                <div className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/85">
                     <div className="bg-slate-900 border border-white/10 w-full max-w-2xl max-h-[85vh] rounded-[36px] shadow-2xl flex flex-col overflow-hidden text-white animate-in zoom-in-95 duration-200">
                         {/* Header */}
                         <div className="p-5 px-6 border-b border-white/10 bg-slate-950/70 flex items-center justify-between shrink-0">
@@ -4245,7 +4329,7 @@ export default function POSPage() {
 
             {/* ACTIVE MOBILE ORDERS MODAL */}
             {showMobileOrdersModal && (
-                <div className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+                <div className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/85">
                     <div className="bg-slate-900 border border-white/10 w-full max-w-3xl max-h-[85vh] rounded-[36px] shadow-2xl flex flex-col overflow-hidden text-white animate-in zoom-in-95 duration-200">
                         {/* Header */}
                         <div className="p-5 px-6 border-b border-white/10 bg-slate-950/70 flex items-center justify-between shrink-0">
@@ -4515,7 +4599,7 @@ export default function POSPage() {
 
             {/* MODAL PEMBAYARAN PESANAN MOBILE DI KASIR */}
             {showMobilePaymentModal && selectedMobileOrderForPayment && (
-                <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+                <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-black/85">
                     <div className="bg-slate-900 border border-white/10 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
                         {/* Header */}
                         <div className="px-6 py-5 border-b border-white/5 flex items-center justify-between bg-slate-950/40">

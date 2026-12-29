@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, usePathname } from 'next/navigation';
 import Header from "@/components/layout/Header"
 import Sidebar from "@/components/layout/Sidebar"
 import AiAssistant from "@/components/chat/AiAssistant"
@@ -12,6 +12,8 @@ export default function DashboardLayout({
     children: React.ReactNode
 }) {
     const router = useRouter();
+    const pathname = usePathname();
+    const isPosPage = pathname === '/dashboard/pos';
     const [isMounted, setIsMounted] = useState(false);
 
     useEffect(() => {
@@ -50,9 +52,13 @@ export default function DashboardLayout({
                     </div>
                 </main>
 
-                {/* Background Decorative Gradients */}
-                <div className="absolute top-0 right-0 w-[500px] h-[500px] bg-indigo-500/10 rounded-full blur-[120px] pointer-events-none -z-10 translate-x-1/4 -translate-y-1/4" />
-                <div className="absolute bottom-0 left-0 w-[400px] h-[400px] bg-violet-500/10 rounded-full blur-[100px] pointer-events-none -z-10 -translate-x-1/4 translate-y-1/4" />
+                {/* Background Decorative Gradients (dinonaktifkan di POS untuk hemat GPU PC kasir) */}
+                {!isPosPage && (
+                    <>
+                        <div className="absolute top-0 right-0 w-[500px] h-[500px] bg-indigo-500/10 rounded-full blur-[120px] pointer-events-none -z-10 translate-x-1/4 -translate-y-1/4" />
+                        <div className="absolute bottom-0 left-0 w-[400px] h-[400px] bg-violet-500/10 rounded-full blur-[100px] pointer-events-none -z-10 -translate-x-1/4 translate-y-1/4" />
+                    </>
+                )}
             </div>
 
             {/* AI Assistant Widget */}
