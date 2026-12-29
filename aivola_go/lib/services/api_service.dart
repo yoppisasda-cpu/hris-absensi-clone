@@ -290,6 +290,9 @@ class ApiService {
         final data = jsonDecode(response.body);
         return {
           "success": true,
+          "invoiceNumber": data['invoiceNumber'],
+          "platformFee": data['platformFee'],
+          "grandTotalWithFee": data['grandTotalWithFee'],
           "invoiceUrl": data['invoiceUrl'],
           "qrisUrl": data['qrisUrl'],
           "paymentInstructions": data['paymentInstructions']
@@ -573,6 +576,26 @@ class ApiService {
     } catch (e) {
       print("Error claiming voucher: $e");
       return false;
+    }
+  }
+
+  static Future<Map<String, dynamic>> checkOnlinePaymentStatus({
+    required String invoiceNumber,
+    required int companyId,
+  }) async {
+    try {
+      final encodedInv = Uri.encodeQueryComponent(invoiceNumber);
+      final response = await http.get(
+        Uri.parse("$baseUrl/payments/midtrans/status?invoiceNumber=$encodedInv&companyId=$companyId"),
+        headers: {"Accept": "application/json"},
+      );
+      if (response.statusCode == 200) {
+        return Map<String, dynamic>.from(jsonDecode(response.body));
+      }
+      return {"paid": false, "cancelled": false, "status": "PENDING"};
+    } catch (e) {
+      debugPrint("Error checking payment status: $e");
+      return {"paid": false, "cancelled": false, "status": "PENDING", "error": true};
     }
   }
 }

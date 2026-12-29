@@ -48,6 +48,10 @@ class BrandingProvider with ChangeNotifier {
   bool _allowBankTransfer = true;
   bool _allowQrisPayment = true;
   bool _xenditEnabled = false;
+  bool _platformFeeEnabled = true;
+  String _platformFeeType = 'FLAT';
+  double _platformFeeValue = 1000.0;
+  double? _platformFeeMax;
 
   Color get primaryColor => _primaryColor;
   Color get secondaryColor => _secondaryColor;
@@ -69,6 +73,25 @@ class BrandingProvider with ChangeNotifier {
   bool get allowBankTransfer => _allowBankTransfer;
   bool get allowQrisPayment => _allowQrisPayment;
   bool get xenditEnabled => _xenditEnabled;
+  bool get platformFeeEnabled => _platformFeeEnabled;
+  String get platformFeeType => _platformFeeType;
+  double get platformFeeValue => _platformFeeValue;
+  double? get platformFeeMax => _platformFeeMax;
+
+  double calculatePlatformFee(double orderTotal, {required bool isOnlinePayment}) {
+    if (!isOnlinePayment || !_xenditEnabled || !_platformFeeEnabled || orderTotal <= 0) {
+      return 0.0;
+    }
+    if (_platformFeeValue <= 0) return 0.0;
+    if (_platformFeeType.toUpperCase() == 'PERCENTAGE') {
+      double fee = (orderTotal * (_platformFeeValue / 100)).roundToDouble();
+      if (_platformFeeMax != null && _platformFeeMax! > 0 && fee > _platformFeeMax!) {
+        fee = _platformFeeMax!.roundToDouble();
+      }
+      return fee < 0 ? 0.0 : fee;
+    }
+    return _platformFeeValue.roundToDouble();
+  }
 
   bool get isStoreOpen {
     if (!_isOpenManual) return false;
@@ -129,6 +152,11 @@ class BrandingProvider with ChangeNotifier {
     _allowBankTransfer = prefs.getBool('allowBankTransfer') ?? true;
     _allowQrisPayment = prefs.getBool('allowQrisPayment') ?? true;
     _xenditEnabled = prefs.getBool('xenditEnabled') ?? false;
+    _platformFeeEnabled = prefs.getBool('platformFeeEnabled') ?? true;
+    _platformFeeType = prefs.getString('platformFeeType') ?? 'FLAT';
+    _platformFeeValue = prefs.getDouble('platformFeeValue') ?? 1000.0;
+    final cachedMax = prefs.getDouble('platformFeeMax');
+    _platformFeeMax = (cachedMax != null && cachedMax > 0) ? cachedMax : null;
 
     if (primary != null) {
       _primaryColor = Color(int.parse(primary.replaceFirst('#', '0xFF')));
@@ -176,6 +204,10 @@ class BrandingProvider with ChangeNotifier {
         _allowBankTransfer = data['allowBankTransfer'] ?? true;
         _allowQrisPayment = data['allowQrisPayment'] ?? true;
         _xenditEnabled = data['xenditEnabled'] ?? false;
+        _platformFeeEnabled = data['platformFeeEnabled'] ?? _xenditEnabled;
+        _platformFeeType = (data['platformFeeType'] ?? 'FLAT').toString();
+        _platformFeeValue = ((data['platformFeeValue'] ?? 1000) as num).toDouble();
+        _platformFeeMax = data['platformFeeMax'] != null ? (data['platformFeeMax'] as num).toDouble() : null;
         
         print("DEBUG BrandingProvider: Fetched data for $merchantId. qrisUrl=${data['qrisUrl']}, xenditEnabled=$_xenditEnabled, allowDineIn=${data['allowDineIn']}");
         
@@ -194,12 +226,28 @@ class BrandingProvider with ChangeNotifier {
         await prefs.setBool('allowDelivery', _allowDelivery);
         await prefs.setBool('allowOnlineOrder', _allowOnlineOrder);
         await prefs.setBool('allowPreOrder', _allowPreOrder);
-        if (_qrisUrl != null) await prefs.setString('qrisUrl', _qrisUrl!);
-        if (_paymentInstructions != null) await prefs.setString('paymentInstructions', _paymentInstructions!);
+        if (_qrisUrl != null) {
+          await prefs.setString('qrisUrl', _qrisUrl!);
+        } else {
+          await prefs.remove('qrisUrl');
+        }
+        if (_paymentInstructions != null) {
+          await prefs.setString('paymentInstructions', _paymentInstructions!);
+        } else {
+          await prefs.remove('paymentInstructions');
+        }
         await prefs.setBool('allowCashPayment', _allowCashPayment);
         await prefs.setBool('allowBankTransfer', _allowBankTransfer);
         await prefs.setBool('allowQrisPayment', _allowQrisPayment);
         await prefs.setBool('xenditEnabled', _xenditEnabled);
+        await prefs.setBool('platformFeeEnabled', _platformFeeEnabled);
+        await prefs.setString('platformFeeType', _platformFeeType);
+        await prefs.setDouble('platformFeeValue', _platformFeeValue);
+        if (_platformFeeMax != null) {
+          await prefs.setDouble('platformFeeMax', _platformFeeMax!);
+        } else {
+          await prefs.remove('platformFeeMax');
+        }
         
         notifyListeners();
       }
@@ -261,6 +309,16 @@ class BrandingProvider with ChangeNotifier {
     await prefs.remove('primaryColor');
     await prefs.remove('secondaryColor');
     await prefs.remove('logoUrl');
+    await prefs.remove('qrisUrl');
+    await prefs.remove('paymentInstructions');
+    await prefs.remove('allowCashPayment');
+    await prefs.remove('allowBankTransfer');
+    await prefs.remove('allowQrisPayment');
+    await prefs.remove('xenditEnabled');
+    await prefs.remove('platformFeeEnabled');
+    await prefs.remove('platformFeeType');
+    await prefs.remove('platformFeeValue');
+    await prefs.remove('platformFeeMax');
     
     _selectedMerchantId = null;
     _selectedMerchantName = null;
@@ -274,8 +332,17 @@ class BrandingProvider with ChangeNotifier {
     _allowDineIn = true;
     _allowPickUp = true;
     _allowDelivery = true;
+    _allowCashPayment = true;
+    _allowBankTransfer = true;
+    _allowQrisPayment = true;
+    _xenditEnabled = false;
+    _platformFeeEnabled = true;
+    _platformFeeType = 'FLAT';
+    _platformFeeValue = 1000.0;
+    _platformFeeMax = null;
     _qrisUrl = null;
     _paymentInstructions = null;
+    _bankAccounts = [];
     _banners = [];
     _vouchers = [];
     notifyListeners();
@@ -317,6 +384,22 @@ class BrandingProvider with ChangeNotifier {
     if (qrisUrl != null) await prefs.setString('qrisUrl', qrisUrl);
     if (paymentInstructions != null) await prefs.setString('paymentInstructions', paymentInstructions);
 
+    final bool isSwitchingMerchant = merchantId != null && merchantId != _selectedMerchantId;
+    if (isSwitchingMerchant) {
+      _xenditEnabled = false;
+      _platformFeeEnabled = true;
+      _platformFeeType = 'FLAT';
+      _platformFeeValue = 1000.0;
+      _platformFeeMax = null;
+      _allowCashPayment = true;
+      _allowBankTransfer = true;
+      _allowQrisPayment = true;
+      _bankAccounts = [];
+      await prefs.setBool('xenditEnabled', false);
+      await prefs.remove('qrisUrl');
+      await prefs.remove('paymentInstructions');
+    }
+
     _primaryColor = Color(int.parse(primaryHex.replaceFirst('#', '0xFF')));
     _secondaryColor = Color(int.parse(secondaryHex.replaceFirst('#', '0xFF')));
     _logoUrl = logoUrl;
@@ -335,6 +418,8 @@ class BrandingProvider with ChangeNotifier {
     _paymentInstructions = paymentInstructions;
     
     if (_selectedMerchantId != null) {
+      fetchLatestMerchantInfo(_selectedMerchantId!);
+      fetchBankAccounts(_selectedMerchantId!);
       fetchBanners();
       fetchVouchers();
     }

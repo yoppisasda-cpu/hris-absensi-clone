@@ -49,6 +49,19 @@ interface Company {
     posQrisAccountId?: number | null;
     posTransferAccountId?: number | null;
     posEdcAccountId?: number | null;
+    paymentGateway?: string | null;
+    midtransAccountMode?: string | null;
+    midtransMode?: string | null;
+    hasMidtransServerKey?: boolean;
+    midtransServerKeyMasked?: string | null;
+    hasMidtransClientKey?: boolean;
+    midtransClientKeyMasked?: string | null;
+    midtransPlatformAvailable?: boolean;
+    midtransPlatformIsProduction?: boolean;
+    platformFeeEnabled?: boolean;
+    platformFeeType?: string | null;
+    platformFeeValue?: number | null;
+    platformFeeMax?: number | null;
     xenditMode?: string | null;
     hasXenditSecretKey?: boolean;
     xenditSecretKeyMasked?: string | null;
@@ -100,10 +113,18 @@ export default function CompanyProfilePage() {
         posQrisAccountId: '' as string | number,
         posTransferAccountId: '' as string | number,
         posEdcAccountId: '' as string | number,
-        xenditMode: 'AIVOLA',
-        xenditSecretKey: '',
-        xenditWebhookToken: ''
+        paymentGateway: 'MIDTRANS',
+        midtransAccountMode: 'AIVOLA',
+        midtransMode: 'SANDBOX',
+        midtransServerKey: '',
+        midtransClientKey: '',
+        platformFeeEnabled: true,
+        platformFeeType: 'FLAT',
+        platformFeeValue: '1000',
+        platformFeeMax: ''
     });
+    const [isTestingMidtrans, setIsTestingMidtrans] = useState(false);
+    const [midtransTestResult, setMidtransTestResult] = useState<{ ok: boolean; text: string } | null>(null);
     const [accounts, setAccounts] = useState<any[]>([]);
     const [payrollData, setPayrollData] = useState({
         lateDeductionRate: '50000',
@@ -125,7 +146,7 @@ export default function CompanyProfilePage() {
             setIsLoading(true);
             const response = await api.get('/companies/my');
             setCompany(response.data);
-            
+
             // Check API Request Status
             try {
                 const reqStatus = await api.get('/integrations/my-status');
@@ -179,10 +200,15 @@ export default function CompanyProfilePage() {
                 posQrisAccountId: response.data.posQrisAccountId || '',
                 posTransferAccountId: response.data.posTransferAccountId || '',
                 posEdcAccountId: response.data.posEdcAccountId || '',
-                xenditMode: response.data.xenditMode || 'AIVOLA',
-                // Secret tidak pernah dikirim utuh dari server; input dikosongkan = pertahankan key lama
-                xenditSecretKey: '',
-                xenditWebhookToken: '',
+                paymentGateway: response.data.paymentGateway === 'STATIC' ? 'STATIC' : 'MIDTRANS',
+                midtransAccountMode: response.data.midtransAccountMode || 'AIVOLA',
+                midtransMode: response.data.midtransMode || 'SANDBOX',
+                midtransServerKey: '',
+                midtransClientKey: '',
+                platformFeeEnabled: response.data.platformFeeEnabled ?? true,
+                platformFeeType: response.data.platformFeeType || 'FLAT',
+                platformFeeValue: (response.data.platformFeeValue ?? 1000).toString(),
+                platformFeeMax: response.data.platformFeeMax != null ? response.data.platformFeeMax.toString() : '',
             });
             setPayrollData({
                 lateDeductionRate: response.data.lateDeductionRate?.toString() || '50000',
@@ -204,18 +230,36 @@ export default function CompanyProfilePage() {
 
     useEffect(() => {
         fetchCompany();
-        const role = localStorage.getItem('userRole');
-        setUserRole(role);
+        const role = (localStorage.getItem('userRole') || '').toUpperCase();
+        setUserRole(role || null);
     }, []);
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setMessage({ type: '', text: '' });
 
-        if (formData.xenditMode === 'CUSTOM' && !formData.xenditSecretKey.trim() && !company?.hasXenditSecretKey) {
-            setMessage({ type: 'error', text: 'Mode Xendit Custom membutuhkan Secret API Key. Isi Secret Key atau pilih Akun Xendit Aivola.' });
-            alert('Mode Xendit Custom membutuhkan Secret API Key.');
-            return;
+        if (formData.paymentGateway === 'MIDTRANS' && userRole === 'SUPERADMIN' && formData.midtransAccountMode === 'CUSTOM') {
+            const sk = formData.midtransServerKey.trim();
+            if (!sk && !company?.hasMidtransServerKey) {
+                setMessage({ type: 'error', text: 'Mode Midtrans Custom membutuhkan Server Key. Masukkan Server Key Midtrans terlebih dahulu.' });
+                alert('Mode Midtrans Custom membutuhkan Server Key.');
+                return;
+            }
+            if (sk && !sk.startsWith('SB-Mid-server-') && !sk.startsWith('Mid-server-')) {
+                setMessage({ type: 'error', text: 'Format Midtrans Server Key harus diawali SB-Mid-server- atau Mid-server-.' });
+                alert('Format Midtrans Server Key tidak valid.');
+                return;
+            }
+            if (sk && formData.midtransMode === 'SANDBOX' && sk.startsWith('Mid-server-')) {
+                setMessage({ type: 'error', text: 'Server Key Production tidak cocok dengan mode Sandbox.' });
+                alert('Server Key Production tidak cocok dengan mode Sandbox. Pilih mode Production atau pakai key Sandbox.');
+                return;
+            }
+            if (sk && formData.midtransMode === 'PRODUCTION' && sk.startsWith('SB-Mid-server-')) {
+                setMessage({ type: 'error', text: 'Server Key Sandbox tidak cocok dengan mode Production.' });
+                alert('Server Key Sandbox tidak cocok dengan mode Production. Pilih mode Sandbox atau pakai key Production.');
+                return;
+            }
         }
 
         setIsSaving(true);
@@ -259,9 +303,17 @@ export default function CompanyProfilePage() {
                 posQrisAccountId: formData.posQrisAccountId ? Number(formData.posQrisAccountId) : null,
                 posTransferAccountId: formData.posTransferAccountId ? Number(formData.posTransferAccountId) : null,
                 posEdcAccountId: formData.posEdcAccountId ? Number(formData.posEdcAccountId) : null,
-                xenditMode: formData.xenditMode,
-                xenditSecretKey: formData.xenditSecretKey,
-                xenditWebhookToken: formData.xenditWebhookToken,
+                paymentGateway: formData.paymentGateway,
+                ...(userRole === 'SUPERADMIN' ? {
+                    midtransAccountMode: formData.midtransAccountMode,
+                    midtransMode: formData.midtransMode,
+                    midtransServerKey: formData.midtransServerKey,
+                    midtransClientKey: formData.midtransClientKey,
+                    platformFeeEnabled: formData.platformFeeEnabled,
+                    platformFeeType: formData.platformFeeType,
+                    platformFeeValue: formData.platformFeeValue ? Number(formData.platformFeeValue) : 0,
+                    platformFeeMax: formData.platformFeeMax ? Number(formData.platformFeeMax) : null,
+                } : {}),
             });
             setMessage({ type: 'success', text: 'Profil perusahaan berhasil diperbarui!' });
             fetchCompany();
@@ -438,7 +490,7 @@ export default function CompanyProfilePage() {
                                 </div>
                                 <h3 className="font-bold text-slate-900 text-lg">{formData.name || 'Nama Perusahaan'}</h3>
                                 <p className="text-xs text-slate-400 mt-1 uppercase font-bold tracking-widest leading-none">ID Perusahaan: #{company?.id}</p>
-                                
+
                                 <div className="w-full h-px bg-slate-100 my-6"></div>
 
                                 <div className="w-full flex flex-col items-center">
@@ -461,9 +513,9 @@ export default function CompanyProfilePage() {
                                     </div>
                                     <p className="text-[10px] text-slate-400 text-center px-4 leading-tight">Digunakan oleh AI Kasir WhatsApp saat menagih pesanan.</p>
                                 </div>
-                                
+
                                 <div className="w-full h-px bg-slate-100 my-6"></div>
-                                
+
                                 <div className="w-full space-y-4">
                                     <div className="flex items-center justify-between text-sm">
                                         <span className="text-slate-500">Status</span>
@@ -819,301 +871,521 @@ export default function CompanyProfilePage() {
                                     <>
                                         {/* PENGATURAN METODE PENGAMBILAN AIVOLA GO */}
                                         <div className="pt-8 border-t border-slate-100">
-                                    <div className="flex items-center gap-2 mb-6">
-                                        <div className="h-6 w-1 bg-amber-500 rounded-full"></div>
-                                        <h3 className="text-sm font-extrabold text-slate-800 uppercase tracking-widest">Metode Pesanan (Aivola GO)</h3>
-                                    </div>
-                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                                        {/* Dine-In */}
-                                        <div className="bg-slate-50 p-5 rounded-2xl border border-slate-100 flex flex-col justify-between items-start gap-4">
-                                            <div>
-                                                <h4 className="font-bold text-slate-800 text-sm">Dine-in</h4>
-                                                <p className="text-[10px] text-slate-500 mt-1">Terima makan di tempat.</p>
+                                            <div className="flex items-center gap-2 mb-6">
+                                                <div className="h-6 w-1 bg-amber-500 rounded-full"></div>
+                                                <h3 className="text-sm font-extrabold text-slate-800 uppercase tracking-widest">Metode Pesanan (Aivola GO)</h3>
                                             </div>
-                                            <button
-                                                type="button"
-                                                onClick={() => setFormData({ ...formData, allowDineIn: !formData.allowDineIn })}
-                                                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowDineIn ? 'bg-amber-500' : 'bg-slate-300'}`}
-                                            >
-                                                <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowDineIn ? 'translate-x-6' : 'translate-x-1'}`} />
-                                            </button>
-                                        </div>
-
-                                        {/* Pick-up */}
-                                        <div className="bg-slate-50 p-5 rounded-2xl border border-slate-100 flex flex-col justify-between items-start gap-4">
-                                            <div>
-                                                <h4 className="font-bold text-slate-800 text-sm">Pick-up</h4>
-                                                <p className="text-[10px] text-slate-500 mt-1">Terima pesanan ambil sendiri.</p>
-                                            </div>
-                                            <button
-                                                type="button"
-                                                onClick={() => setFormData({ ...formData, allowPickUp: !formData.allowPickUp })}
-                                                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowPickUp ? 'bg-amber-500' : 'bg-slate-300'}`}
-                                            >
-                                                <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowPickUp ? 'translate-x-6' : 'translate-x-1'}`} />
-                                            </button>
-                                        </div>
-
-                                        {/* Delivery */}
-                                        <div className="flex items-center justify-between p-3 rounded-xl hover:bg-slate-50 transition-colors">
-                                            <div>
-                                                <h4 className="text-sm font-bold text-slate-800">Aktifkan Pengantaran (Delivery)</h4>
-                                                <p className="text-[10px] text-slate-500 mt-0.5">Menerima pesanan yang diantar oleh kurir toko/ojol</p>
-                                            </div>
-                                            <button
-                                                type="button"
-                                                onClick={() => setFormData({ ...formData, allowDelivery: !formData.allowDelivery })}
-                                                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowDelivery ? 'bg-amber-500' : 'bg-slate-300'}`}
-                                            >
-                                                <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowDelivery ? 'translate-x-6' : 'translate-x-1'}`} />
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-                                
-                                <div className="pt-8 border-t border-slate-100">
-                                    <div className="flex items-center gap-2 mb-6">
-                                        <div className="h-6 w-1 bg-teal-500 rounded-full"></div>
-                                        <h3 className="text-sm font-extrabold text-slate-800 tracking-tight uppercase tracking-widest">Aivola GO (Online Ordering)</h3>
-                                    </div>
-                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                        <div className="flex items-center justify-between p-3 rounded-xl border border-slate-100 hover:bg-slate-50 transition-colors">
-                                            <div>
-                                                <h4 className="text-sm font-bold text-slate-800">Aktifkan Pesanan Instan</h4>
-                                                <p className="text-[10px] text-slate-500 mt-0.5">Terima pesanan online langsung bayar (Masuk Penjualan)</p>
-                                            </div>
-                                            <button
-                                                type="button"
-                                                onClick={() => setFormData({ ...formData, allowOnlineOrder: !formData.allowOnlineOrder })}
-                                                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowOnlineOrder ? 'bg-teal-500' : 'bg-slate-300'}`}
-                                            >
-                                                <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowOnlineOrder ? 'translate-x-6' : 'translate-x-1'}`} />
-                                            </button>
-                                        </div>
-                                        <div className="flex items-center justify-between p-3 rounded-xl border border-slate-100 hover:bg-slate-50 transition-colors">
-                                            <div>
-                                                <h4 className="text-sm font-bold text-slate-800">Aktifkan Pre-Order (PO)</h4>
-                                                <p className="text-[10px] text-slate-500 mt-0.5">Terima pesanan PO untuk H+1 (Masuk Pesanan Penjualan)</p>
-                                            </div>
-                                            <button
-                                                type="button"
-                                                onClick={() => setFormData({ ...formData, allowPreOrder: !formData.allowPreOrder })}
-                                                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowPreOrder ? 'bg-teal-500' : 'bg-slate-300'}`}
-                                            >
-                                                <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowPreOrder ? 'translate-x-6' : 'translate-x-1'}`} />
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div className="pt-8 border-t border-slate-100">
-                                    <div className="flex items-center gap-2 mb-4">
-                                        <div className="h-6 w-1 bg-emerald-500 rounded-full"></div>
-                                        <h3 className="text-sm font-extrabold text-slate-800 tracking-tight uppercase tracking-widest">Metode Pembayaran (Aivola GO)</h3>
-                                    </div>
-                                    <p className="text-xs text-slate-500 mb-4">Pilih opsi metode pembayaran yang tersedia untuk pelanggan saat memesan mandiri di aplikasi Aivola GO.</p>
-                                    <div className="space-y-3">
-                                        <div className="p-3.5 rounded-xl border border-slate-100 hover:bg-slate-50 transition-colors flex items-center justify-between">
-                                            <div className="flex items-center gap-3">
-                                                <div className="h-8 w-8 bg-slate-100 rounded-lg flex items-center justify-center text-slate-600">💵</div>
-                                                <div>
-                                                    <h4 className="text-sm font-bold text-slate-800">Bayar di Kasir (Tunai)</h4>
-                                                    <p className="text-[10px] text-slate-500 mt-0.5">Pelanggan memesan mandiri via Aivola GO lalu membayar langsung di kasir</p>
-                                                </div>
-                                            </div>
-                                            <button
-                                                type="button"
-                                                onClick={() => setFormData({ ...formData, allowCashPayment: !formData.allowCashPayment })}
-                                                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowCashPayment ? 'bg-emerald-500' : 'bg-slate-300'}`}
-                                            >
-                                                <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowCashPayment ? 'translate-x-6' : 'translate-x-1'}`} />
-                                            </button>
-                                        </div>
-
-                                        <div className="p-3.5 rounded-xl border border-slate-100 hover:bg-slate-50 transition-colors flex items-center justify-between">
-                                            <div className="flex items-center gap-3">
-                                                <div className="h-8 w-8 bg-blue-100 rounded-lg flex items-center justify-center text-blue-600">🏦</div>
-                                                <div>
-                                                    <h4 className="text-sm font-bold text-slate-800">Transfer Bank &amp; EDC</h4>
-                                                    <p className="text-[10px] text-slate-500 mt-0.5">Pelanggan dapat memilih opsi transfer rekening bank manual saat memesan</p>
-                                                </div>
-                                            </div>
-                                            <button
-                                                type="button"
-                                                onClick={() => setFormData({ ...formData, allowBankTransfer: !formData.allowBankTransfer })}
-                                                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowBankTransfer ? 'bg-emerald-500' : 'bg-slate-300'}`}
-                                            >
-                                                <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowBankTransfer ? 'translate-x-6' : 'translate-x-1'}`} />
-                                            </button>
-                                        </div>
-
-                                        <div className="p-3.5 rounded-xl border border-slate-100 hover:bg-slate-50 transition-colors flex items-center justify-between">
-                                            <div className="flex items-center gap-3">
-                                                <div className="h-8 w-8 bg-orange-100 rounded-lg flex items-center justify-center text-orange-600">📱</div>
-                                                <div>
-                                                    <h4 className="text-sm font-bold text-slate-800">QRIS</h4>
-                                                    <p className="text-[10px] text-slate-500 mt-0.5">Pelanggan membayar scan barcode QRIS dinamis/statis di aplikasi</p>
-                                                </div>
-                                            </div>
-                                            <button
-                                                type="button"
-                                                onClick={() => setFormData({ ...formData, allowQrisPayment: !formData.allowQrisPayment })}
-                                                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowQrisPayment ? 'bg-emerald-500' : 'bg-slate-300'}`}
-                                            >
-                                                <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowQrisPayment ? 'translate-x-6' : 'translate-x-1'}`} />
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                {/* PENGATURAN PAYMENT GATEWAY (XENDIT INTEGRATION) */}
-                                <div className="pt-8 border-t border-slate-100">
-                                    <div className="flex items-center justify-between mb-4">
-                                        <div className="flex items-center gap-2">
-                                            <div className="h-6 w-1 bg-indigo-600 rounded-full"></div>
-                                            <div>
-                                                <h3 className="text-sm font-extrabold text-slate-800 tracking-tight uppercase tracking-widest">Integrasi Payment Gateway (Xendit)</h3>
-                                                <p className="text-xs text-slate-500 mt-0.5">Pilih apakah pembayaran online diproses lewat akun Xendit Aivola atau akun Xendit Anda sendiri.</p>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
-                                        {/* Opsi 1: Xendit Aivola */}
-                                        <div 
-                                            onClick={() => setFormData({ ...formData, xenditMode: 'AIVOLA' })}
-                                            className={`p-4 rounded-2xl border-2 cursor-pointer transition-all ${
-                                                formData.xenditMode === 'AIVOLA' 
-                                                    ? 'border-indigo-600 bg-indigo-50/40 shadow-sm' 
-                                                    : 'border-slate-200 hover:border-slate-300 bg-white'
-                                            }`}
-                                        >
-                                            <div className="flex items-start justify-between">
-                                                <div className="flex items-center gap-2.5">
-                                                    <span className="text-xl">⚡</span>
+                                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                                {/* Dine-In */}
+                                                <div className="bg-slate-50 p-5 rounded-2xl border border-slate-100 flex flex-col justify-between items-start gap-4">
                                                     <div>
-                                                        <h4 className="font-bold text-slate-800 text-sm">Akun Xendit Aivola (Default)</h4>
-                                                        <p className="text-[11px] text-slate-500 mt-0.5">Otomatis aktif & siap pakai tanpa registrasi akun Xendit.</p>
-                                                    </div>
-                                                </div>
-                                                <div className={`h-5 w-5 rounded-full border-2 flex items-center justify-center ${formData.xenditMode === 'AIVOLA' ? 'border-indigo-600 bg-indigo-600' : 'border-slate-300'}`}>
-                                                    {formData.xenditMode === 'AIVOLA' && <span className="h-2 w-2 rounded-full bg-white"></span>}
-                                                </div>
-                                            </div>
-                                            <div className="mt-3 pt-3 border-t border-slate-200/60 text-[10px] text-slate-500 flex items-center gap-1.5">
-                                                <span className="text-emerald-600 font-bold">✓ Rekomendasi UMKM</span>
-                                                <span>• Settlement dikelola bersama Aivola</span>
-                                            </div>
-                                        </div>
-
-                                        {/* Opsi 2: Custom Xendit Klien */}
-                                        <div 
-                                            onClick={() => setFormData({ ...formData, xenditMode: 'CUSTOM' })}
-                                            className={`p-4 rounded-2xl border-2 cursor-pointer transition-all ${
-                                                formData.xenditMode === 'CUSTOM' 
-                                                    ? 'border-indigo-600 bg-indigo-50/40 shadow-sm' 
-                                                    : 'border-slate-200 hover:border-slate-300 bg-white'
-                                            }`}
-                                        >
-                                            <div className="flex items-start justify-between">
-                                                <div className="flex items-center gap-2.5">
-                                                    <span className="text-xl">🏢</span>
-                                                    <div>
-                                                        <h4 className="font-bold text-slate-800 text-sm">Akun Xendit Milik Sendiri (Custom)</h4>
-                                                        <p className="text-[11px] text-slate-500 mt-0.5">Uang penjualan 100% langsung masuk ke dashboard & rekening Xendit Anda.</p>
-                                                    </div>
-                                                </div>
-                                                <div className={`h-5 w-5 rounded-full border-2 flex items-center justify-center ${formData.xenditMode === 'CUSTOM' ? 'border-indigo-600 bg-indigo-600' : 'border-slate-300'}`}>
-                                                    {formData.xenditMode === 'CUSTOM' && <span className="h-2 w-2 rounded-full bg-white"></span>}
-                                                </div>
-                                            </div>
-                                            <div className="mt-3 pt-3 border-t border-slate-200/60 text-[10px] text-slate-500 flex items-center gap-1.5">
-                                                <span className="text-indigo-600 font-bold">✓ Enterprise / Franchise</span>
-                                                <span>• Settlement langsung H+0/H+1</span>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {/* Status: QRIS mana yang dilihat pelanggan */}
-                                    {(() => {
-                                        const customReady = formData.xenditMode === 'CUSTOM' && (!!formData.xenditSecretKey.trim() || !!company?.hasXenditSecretKey);
-                                        const aivolaReady = formData.xenditMode !== 'CUSTOM' && !!company?.xenditPlatformAvailable;
-                                        const active = customReady || aivolaReady;
-                                        return (
-                                            <div className={`mb-4 p-3 rounded-xl border text-xs ${active ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-800'}`}>
-                                                {active ? (
-                                                    <span><b>✓ Xendit aktif.</b> Pelanggan Aivola GO membayar lewat halaman Xendit (QRIS dinamis / VA / E-Wallet) dan pesanan otomatis lunas. QRIS statis disembunyikan.</span>
-                                                ) : formData.xenditMode === 'CUSTOM' ? (
-                                                    <span><b>⚠ Xendit belum aktif.</b> Isi Secret API Key di bawah. Sampai diisi, pelanggan tetap melihat QRIS statis.</span>
-                                                ) : (
-                                                    <span><b>⚠ Xendit Aivola belum tersedia.</b> Pelanggan tetap melihat QRIS statis dan pembayaran perlu dicek manual.</span>
-                                                )}
-                                            </div>
-                                        );
-                                    })()}
-
-                                    {/* Form Kunci API jika memilih Custom */}
-                                    {formData.xenditMode === 'CUSTOM' && (
-                                        <div className="bg-slate-50 border border-indigo-200/80 rounded-2xl p-5 space-y-4 animate-in fade-in duration-300">
-                                            <div className="flex items-center gap-2 text-indigo-700">
-                                                <span className="text-sm font-black">⚙️ Konfigurasi API Xendit Anda</span>
-                                            </div>
-
-                                            <div>
-                                                <label className="block text-xs font-black text-slate-600 uppercase tracking-wider mb-1.5 ml-1">
-                                                    Xendit Secret API Key
-                                                </label>
-                                                <input
-                                                    type="password"
-                                                    value={formData.xenditSecretKey}
-                                                    onChange={e => setFormData({ ...formData, xenditSecretKey: e.target.value })}
-                                                    className="w-full rounded-xl border border-slate-200 py-2.5 px-4 text-xs font-mono text-slate-700 bg-white focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none"
-                                                    placeholder={company?.hasXenditSecretKey ? `Tersimpan: ${company.xenditSecretKeyMasked} (kosongkan jika tidak diganti)` : "xnd_development_... atau xnd_production_..."}
-                                                />
-                                                <p className="mt-1 text-[10px] text-slate-400 ml-1">
-                                                    {company?.hasXenditSecretKey && <span className="text-emerald-600 font-bold">✓ Key sudah tersimpan. </span>}
-                                                    Ambil Secret Key dari Dashboard Xendit &gt; Settings &gt; Developers &gt; API Keys.
-                                                </p>
-                                            </div>
-
-                                            <div>
-                                                <label className="block text-xs font-black text-slate-600 uppercase tracking-wider mb-1.5 ml-1">
-                                                    Webhook Verification Token (Opsional tapi Direkomendasikan)
-                                                </label>
-                                                <input
-                                                    type="password"
-                                                    value={formData.xenditWebhookToken}
-                                                    onChange={e => setFormData({ ...formData, xenditWebhookToken: e.target.value })}
-                                                    className="w-full rounded-xl border border-slate-200 py-2.5 px-4 text-xs font-mono text-slate-700 bg-white focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none"
-                                                    placeholder={company?.hasXenditWebhookToken ? `Tersimpan: ${company.xenditWebhookTokenMasked} (kosongkan jika tidak diganti)` : "Contoh: v_WkX12345678..."}
-                                                />
-                                                <p className="mt-1 text-[10px] text-slate-400 ml-1">Verifikasi tanda tangan webhook agar aman dari fake callback.</p>
-                                            </div>
-
-                                            <div className="p-3 bg-white border border-slate-200 rounded-xl">
-                                                <div className="flex items-center justify-between">
-                                                    <div>
-                                                        <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest block">URL Webhook Xendit Anda</span>
-                                                        <span className="text-xs font-mono font-bold text-slate-700 select-all">https://api.aivola.id/api/payments/xendit/webhook</span>
+                                                        <h4 className="font-bold text-slate-800 text-sm">Dine-in</h4>
+                                                        <p className="text-[10px] text-slate-500 mt-1">Terima makan di tempat.</p>
                                                     </div>
                                                     <button
                                                         type="button"
-                                                        onClick={() => {
-                                                            navigator.clipboard.writeText('https://api.aivola.id/api/payments/xendit/webhook');
-                                                            alert('URL Webhook berhasil disalin!');
-                                                        }}
-                                                        className="px-3 py-1.5 text-xs font-bold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors"
+                                                        onClick={() => setFormData({ ...formData, allowDineIn: !formData.allowDineIn })}
+                                                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowDineIn ? 'bg-amber-500' : 'bg-slate-300'}`}
                                                     >
-                                                        Salin URL
+                                                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowDineIn ? 'translate-x-6' : 'translate-x-1'}`} />
                                                     </button>
                                                 </div>
-                                                <p className="text-[10px] text-slate-400 mt-2">Paste URL ini di Dashboard Xendit &gt; Settings &gt; Callbacks &gt; Invoice (Invoices Paid).</p>
+
+                                                {/* Pick-up */}
+                                                <div className="bg-slate-50 p-5 rounded-2xl border border-slate-100 flex flex-col justify-between items-start gap-4">
+                                                    <div>
+                                                        <h4 className="font-bold text-slate-800 text-sm">Pick-up</h4>
+                                                        <p className="text-[10px] text-slate-500 mt-1">Terima pesanan ambil sendiri.</p>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFormData({ ...formData, allowPickUp: !formData.allowPickUp })}
+                                                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowPickUp ? 'bg-amber-500' : 'bg-slate-300'}`}
+                                                    >
+                                                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowPickUp ? 'translate-x-6' : 'translate-x-1'}`} />
+                                                    </button>
+                                                </div>
+
+                                                {/* Delivery */}
+                                                <div className="flex items-center justify-between p-3 rounded-xl hover:bg-slate-50 transition-colors">
+                                                    <div>
+                                                        <h4 className="text-sm font-bold text-slate-800">Aktifkan Pengantaran (Delivery)</h4>
+                                                        <p className="text-[10px] text-slate-500 mt-0.5">Menerima pesanan yang diantar oleh kurir toko/ojol</p>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFormData({ ...formData, allowDelivery: !formData.allowDelivery })}
+                                                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowDelivery ? 'bg-amber-500' : 'bg-slate-300'}`}
+                                                    >
+                                                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowDelivery ? 'translate-x-6' : 'translate-x-1'}`} />
+                                                    </button>
+                                                </div>
                                             </div>
                                         </div>
-                                    )}
-                                </div>
-                            </>
-                        )}
+
+                                        <div className="pt-8 border-t border-slate-100">
+                                            <div className="flex items-center gap-2 mb-6">
+                                                <div className="h-6 w-1 bg-teal-500 rounded-full"></div>
+                                                <h3 className="text-sm font-extrabold text-slate-800 tracking-tight uppercase tracking-widest">Aivola GO (Online Ordering)</h3>
+                                            </div>
+                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                                <div className="flex items-center justify-between p-3 rounded-xl border border-slate-100 hover:bg-slate-50 transition-colors">
+                                                    <div>
+                                                        <h4 className="text-sm font-bold text-slate-800">Aktifkan Pesanan Instan</h4>
+                                                        <p className="text-[10px] text-slate-500 mt-0.5">Terima pesanan online langsung bayar (Masuk Penjualan)</p>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFormData({ ...formData, allowOnlineOrder: !formData.allowOnlineOrder })}
+                                                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowOnlineOrder ? 'bg-teal-500' : 'bg-slate-300'}`}
+                                                    >
+                                                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowOnlineOrder ? 'translate-x-6' : 'translate-x-1'}`} />
+                                                    </button>
+                                                </div>
+                                                <div className="flex items-center justify-between p-3 rounded-xl border border-slate-100 hover:bg-slate-50 transition-colors">
+                                                    <div>
+                                                        <h4 className="text-sm font-bold text-slate-800">Aktifkan Pre-Order (PO)</h4>
+                                                        <p className="text-[10px] text-slate-500 mt-0.5">Terima pesanan PO untuk H+1 (Masuk Pesanan Penjualan)</p>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFormData({ ...formData, allowPreOrder: !formData.allowPreOrder })}
+                                                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowPreOrder ? 'bg-teal-500' : 'bg-slate-300'}`}
+                                                    >
+                                                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowPreOrder ? 'translate-x-6' : 'translate-x-1'}`} />
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div className="pt-8 border-t border-slate-100">
+                                            <div className="flex items-center gap-2 mb-4">
+                                                <div className="h-6 w-1 bg-emerald-500 rounded-full"></div>
+                                                <h3 className="text-sm font-extrabold text-slate-800 tracking-tight uppercase tracking-widest">Metode Pembayaran (Aivola GO)</h3>
+                                            </div>
+                                            <p className="text-xs text-slate-500 mb-4">Pilih opsi metode pembayaran yang tersedia untuk pelanggan saat memesan mandiri di aplikasi Aivola GO.</p>
+                                            <div className="space-y-3">
+                                                <div className="p-3.5 rounded-xl border border-slate-100 hover:bg-slate-50 transition-colors flex items-center justify-between">
+                                                    <div className="flex items-center gap-3">
+                                                        <div className="h-8 w-8 bg-slate-100 rounded-lg flex items-center justify-center text-slate-600">💵</div>
+                                                        <div>
+                                                            <h4 className="text-sm font-bold text-slate-800">Bayar di Kasir (Tunai)</h4>
+                                                            <p className="text-[10px] text-slate-500 mt-0.5">Pelanggan memesan mandiri via Aivola GO lalu membayar langsung di kasir</p>
+                                                        </div>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFormData({ ...formData, allowCashPayment: !formData.allowCashPayment })}
+                                                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowCashPayment ? 'bg-emerald-500' : 'bg-slate-300'}`}
+                                                    >
+                                                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowCashPayment ? 'translate-x-6' : 'translate-x-1'}`} />
+                                                    </button>
+                                                </div>
+
+                                                <div className="p-3.5 rounded-xl border border-slate-100 hover:bg-slate-50 transition-colors flex items-center justify-between">
+                                                    <div className="flex items-center gap-3">
+                                                        <div className="h-8 w-8 bg-blue-100 rounded-lg flex items-center justify-center text-blue-600">🏦</div>
+                                                        <div>
+                                                            <h4 className="text-sm font-bold text-slate-800">Transfer Bank &amp; EDC</h4>
+                                                            <p className="text-[10px] text-slate-500 mt-0.5">Pelanggan dapat memilih opsi transfer rekening bank manual saat memesan</p>
+                                                        </div>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFormData({ ...formData, allowBankTransfer: !formData.allowBankTransfer })}
+                                                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowBankTransfer ? 'bg-emerald-500' : 'bg-slate-300'}`}
+                                                    >
+                                                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowBankTransfer ? 'translate-x-6' : 'translate-x-1'}`} />
+                                                    </button>
+                                                </div>
+
+                                                <div className="p-3.5 rounded-xl border border-slate-100 hover:bg-slate-50 transition-colors flex items-center justify-between">
+                                                    <div className="flex items-center gap-3">
+                                                        <div className="h-8 w-8 bg-orange-100 rounded-lg flex items-center justify-center text-orange-600">📱</div>
+                                                        <div>
+                                                            <h4 className="text-sm font-bold text-slate-800">QRIS</h4>
+                                                            <p className="text-[10px] text-slate-500 mt-0.5">Pelanggan membayar scan barcode QRIS dinamis/statis di aplikasi</p>
+                                                        </div>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFormData({ ...formData, allowQrisPayment: !formData.allowQrisPayment })}
+                                                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowQrisPayment ? 'bg-emerald-500' : 'bg-slate-300'}`}
+                                                    >
+                                                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowQrisPayment ? 'translate-x-6' : 'translate-x-1'}`} />
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {/* PENGATURAN PAYMENT GATEWAY (MIDTRANS / XENDIT / QRIS STATIS) */}
+                                        <div className="pt-8 border-t border-slate-100">
+                                            <div className="flex items-center justify-between mb-4">
+                                                <div className="flex items-center gap-2">
+                                                    <div className="h-6 w-1 bg-indigo-600 rounded-full"></div>
+                                                    <div>
+                                                        <h3 className="text-sm font-extrabold text-slate-800 tracking-tight uppercase tracking-widest">Integrasi Payment Gateway (Multi-Cabang)</h3>
+                                                        <p className="text-xs text-slate-500 mt-0.5">Pilih penyedia pembayaran online (QRIS dinamis, VA Bank, GoPay, ShopeePay, OVO, DANA) untuk semua cabang Anda.</p>
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            {/* Pilih Gateway Utama */}
+                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+                                                {[
+                                                    {
+                                                        id: 'MIDTRANS',
+                                                        icon: '💳',
+                                                        title: 'Midtrans — Pembayaran Online Otomatis',
+                                                        desc: '1 akun pusat untuk semua cabang. QRIS dinamis, VA Bank & E-Wallet otomatis lunas.',
+                                                        badge: 'Rekomendasi • Multi-Cabang'
+                                                    },
+                                                    {
+                                                        id: 'STATIC',
+                                                        icon: '📷',
+                                                        title: 'QRIS Statis / Manual',
+                                                        desc: 'Tampilkan gambar QRIS statis di atas dan verifikasi pembayaran secara manual.',
+                                                        badge: 'Tanpa Gateway'
+                                                    }
+                                                ].map(gw => {
+                                                    const active = formData.paymentGateway === gw.id;
+                                                    return (
+                                                        <div
+                                                            key={gw.id}
+                                                            onClick={() => {
+                                                                setFormData({ ...formData, paymentGateway: gw.id });
+                                                                setMidtransTestResult(null);
+                                                            }}
+                                                            className={`p-4 rounded-2xl border-2 cursor-pointer transition-all ${active
+                                                                ? 'border-indigo-600 bg-indigo-50/40 shadow-sm'
+                                                                : 'border-slate-200 hover:border-slate-300 bg-white'
+                                                                }`}
+                                                        >
+                                                            <div className="flex items-start justify-between gap-2">
+                                                                <div className="flex items-center gap-2">
+                                                                    <span className="text-lg">{gw.icon}</span>
+                                                                    <h4 className="font-bold text-slate-800 text-xs">{gw.title}</h4>
+                                                                </div>
+                                                                <div className={`h-4 w-4 shrink-0 rounded-full border-2 flex items-center justify-center ${active ? 'border-indigo-600 bg-indigo-600' : 'border-slate-300'}`}>
+                                                                    {active && <span className="h-1.5 w-1.5 rounded-full bg-white"></span>}
+                                                                </div>
+                                                            </div>
+                                                            <p className="text-[11px] text-slate-500 mt-1.5 leading-relaxed">{gw.desc}</p>
+                                                            <span className={`inline-block mt-2.5 text-[10px] font-bold px-2 py-0.5 rounded-full ${active ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-500'}`}>
+                                                                {gw.badge}
+                                                            </span>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+
+                                            {/* KONFIGURASI MIDTRANS */}
+                                            {formData.paymentGateway === 'MIDTRANS' && (
+                                                <div className="space-y-4">
+                                                    {(() => {
+                                                        const isAivolaMode = formData.midtransAccountMode !== 'CUSTOM';
+                                                        const typedKey = formData.midtransServerKey.trim();
+                                                        const savedMasked = company?.midtransServerKeyMasked || '';
+                                                        const effectivePrefix = typedKey || savedMasked;
+                                                        const hasCustomKey = !!typedKey || !!company?.hasMidtransServerKey;
+                                                        const modeMismatch =
+                                                            !isAivolaMode &&
+                                                            hasCustomKey &&
+                                                            ((formData.midtransMode === 'PRODUCTION' && effectivePrefix.startsWith('SB-')) ||
+                                                                (formData.midtransMode === 'SANDBOX' && effectivePrefix.startsWith('Mid-')));
+                                                        const aivolaReady = isAivolaMode && !!company?.midtransPlatformAvailable;
+                                                        const customReady = !isAivolaMode && hasCustomKey && !modeMismatch;
+                                                        const ready = aivolaReady || customReady;
+
+                                                        const feeLabel = formData.platformFeeEnabled
+                                                            ? (formData.platformFeeType === 'PERCENTAGE'
+                                                                ? `${formData.platformFeeValue || 0}%${formData.platformFeeMax ? ` (maks Rp ${Number(formData.platformFeeMax).toLocaleString('id-ID')})` : ''}`
+                                                                : `Rp ${Number(formData.platformFeeValue || 1000).toLocaleString('id-ID')}/transaksi`)
+                                                            : 'Rp 0 (Gratis)';
+
+                                                        return (
+                                                            <div className={`p-3.5 rounded-xl border text-xs leading-relaxed ${ready ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-800'}`}>
+                                                                {aivolaReady ? (
+                                                                    <span>
+                                                                        <b>✓ Midtrans Aivola aktif otomatis ({company?.midtransPlatformIsProduction ? 'Production / Live' : 'Sandbox'}).</b> Mitra tidak perlu daftar akun Midtrans sendiri — seluruh cabang langsung mendukung QRIS dinamis, VA Bank &amp; E-Wallet. Biaya Layanan Aplikasi <b>{feeLabel}</b> dibayar pelanggan, omzet mitra 100% utuh.
+                                                                    </span>
+                                                                ) : customReady ? (
+                                                                    <span>
+                                                                        <b>✓ Midtrans Custom ({formData.midtransMode === 'PRODUCTION' ? 'Production / Live' : 'Sandbox'}) aktif.</b> Semua cabang otomatis menggunakan akun Midtrans custom ini dan setiap transaksi ditandai nama cabangnya.
+                                                                    </span>
+                                                                ) : modeMismatch ? (
+                                                                    <span>
+                                                                        <b>⚠ Key tidak cocok dengan mode {formData.midtransMode === 'PRODUCTION' ? 'Production' : 'Sandbox'}.</b> Masukkan Server Key {formData.midtransMode === 'PRODUCTION' ? 'Production (Mid-server-...)' : 'Sandbox (SB-Mid-server-...)'} di bawah lalu klik Simpan.
+                                                                    </span>
+                                                                ) : isAivolaMode ? (
+                                                                    <span>
+                                                                        <b>⚠ Akun Midtrans Aivola belum dikonfigurasi di server.</b> Pasang env <code className="font-mono font-bold">MIDTRANS_SERVER_KEY</code> di Railway agar aktif otomatis untuk seluruh mitra. Sampai aktif, pelanggan melihat QRIS statis.
+                                                                    </span>
+                                                                ) : (
+                                                                    <span>
+                                                                        <b>⚠ Midtrans Custom belum aktif.</b> Masukkan <b>Server Key</b> Midtrans di bawah lalu klik Simpan.
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        );
+                                                    })()}
+
+                                                    {/* Panel Kontrol Khusus Superadmin: Pilih Akun Aivola vs Custom + Atur Biaya Layanan Aivola */}
+                                                    {userRole === 'SUPERADMIN' && (
+                                                        <div className="bg-slate-50 border border-indigo-200/80 rounded-2xl p-5 space-y-5">
+                                                            <div className="flex items-center justify-between flex-wrap gap-2">
+                                                                <span className="text-sm font-black text-indigo-700">🛡️ Kontrol Superadmin — Midtrans &amp; Revenue Aivola</span>
+                                                                <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-700">Hanya tampil untuk Superadmin</span>
+                                                            </div>
+
+                                                            {/* Pilih Sumber Akun Midtrans */}
+                                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                                                <div
+                                                                    onClick={() => {
+                                                                        setFormData({ ...formData, midtransAccountMode: 'AIVOLA' });
+                                                                        setMidtransTestResult(null);
+                                                                    }}
+                                                                    className={`p-3.5 rounded-xl border-2 cursor-pointer transition-all ${formData.midtransAccountMode !== 'CUSTOM'
+                                                                        ? 'border-indigo-600 bg-white shadow-sm'
+                                                                        : 'border-slate-200 bg-white/60 hover:border-slate-300'
+                                                                        }`}
+                                                                >
+                                                                    <div className="flex items-center justify-between">
+                                                                        <span className="font-bold text-xs text-slate-800">⚡ Akun Midtrans Aivola (Default)</span>
+                                                                        <div className={`h-4 w-4 rounded-full border-2 flex items-center justify-center ${formData.midtransAccountMode !== 'CUSTOM' ? 'border-indigo-600 bg-indigo-600' : 'border-slate-300'}`}>
+                                                                            {formData.midtransAccountMode !== 'CUSTOM' && <span className="h-1.5 w-1.5 rounded-full bg-white"></span>}
+                                                                        </div>
+                                                                    </div>
+                                                                    <p className="text-[11px] text-slate-500 mt-1">Otomatis pakai <code className="font-mono">MIDTRANS_SERVER_KEY</code> pusat milik Aivola. Mitra tidak perlu isi API Key.</p>
+                                                                </div>
+
+                                                                <div
+                                                                    onClick={() => {
+                                                                        setFormData({ ...formData, midtransAccountMode: 'CUSTOM' });
+                                                                        setMidtransTestResult(null);
+                                                                    }}
+                                                                    className={`p-3.5 rounded-xl border-2 cursor-pointer transition-all ${formData.midtransAccountMode === 'CUSTOM'
+                                                                        ? 'border-indigo-600 bg-white shadow-sm'
+                                                                        : 'border-slate-200 bg-white/60 hover:border-slate-300'
+                                                                        }`}
+                                                                >
+                                                                    <div className="flex items-center justify-between">
+                                                                        <span className="font-bold text-xs text-slate-800">🏢 Akun Midtrans Klien (Custom)</span>
+                                                                        <div className={`h-4 w-4 rounded-full border-2 flex items-center justify-center ${formData.midtransAccountMode === 'CUSTOM' ? 'border-indigo-600 bg-indigo-600' : 'border-slate-300'}`}>
+                                                                            {formData.midtransAccountMode === 'CUSTOM' && <span className="h-1.5 w-1.5 rounded-full bg-white"></span>}
+                                                                        </div>
+                                                                    </div>
+                                                                    <p className="text-[11px] text-slate-500 mt-1">Khusus klien Enterprise yang ingin settlement langsung ke akun Midtrans sendiri.</p>
+                                                                </div>
+                                                            </div>
+
+                                                            {/* Pengaturan Biaya Layanan Aplikasi (Platform Fee Aivola) */}
+                                                            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+                                                                <div className="flex items-center justify-between">
+                                                                    <div>
+                                                                        <span className="text-xs font-black text-slate-700 uppercase tracking-wider">💰 Biaya Layanan Aplikasi (Revenue Aivola)</span>
+                                                                        <p className="text-[11px] text-slate-500">Ditambahkan di checkout pelanggan untuk pesanan online &amp; dipisahkan dari omzet mitra.</p>
+                                                                    </div>
+                                                                    <label className="relative inline-flex items-center cursor-pointer">
+                                                                        <input
+                                                                            type="checkbox"
+                                                                            checked={formData.platformFeeEnabled}
+                                                                            onChange={e => setFormData({ ...formData, platformFeeEnabled: e.target.checked })}
+                                                                            className="sr-only peer"
+                                                                        />
+                                                                        <div className="w-10 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-600"></div>
+                                                                    </label>
+                                                                </div>
+
+                                                                {formData.platformFeeEnabled && (
+                                                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+                                                                        <div>
+                                                                            <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1">Tipe Biaya</label>
+                                                                            <select
+                                                                                value={formData.platformFeeType}
+                                                                                onChange={e => setFormData({ ...formData, platformFeeType: e.target.value })}
+                                                                                className="w-full rounded-xl border border-slate-200 py-2 px-3 text-xs font-bold text-slate-700 bg-white outline-none focus:border-indigo-500"
+                                                                            >
+                                                                                <option value="FLAT">Flat (Rp / Transaksi)</option>
+                                                                                <option value="PERCENTAGE">Persentase (%)</option>
+                                                                            </select>
+                                                                        </div>
+                                                                        <div>
+                                                                            <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1">
+                                                                                {formData.platformFeeType === 'PERCENTAGE' ? 'Persentase (%)' : 'Nominal (Rp)'}
+                                                                            </label>
+                                                                            <input
+                                                                                type="number"
+                                                                                min="0"
+                                                                                step={formData.platformFeeType === 'PERCENTAGE' ? '0.1' : '500'}
+                                                                                value={formData.platformFeeValue}
+                                                                                onChange={e => setFormData({ ...formData, platformFeeValue: e.target.value })}
+                                                                                className="w-full rounded-xl border border-slate-200 py-2 px-3 text-xs font-bold text-slate-700 bg-white outline-none focus:border-indigo-500"
+                                                                                placeholder="1000"
+                                                                            />
+                                                                        </div>
+                                                                        {formData.platformFeeType === 'PERCENTAGE' && (
+                                                                            <div>
+                                                                                <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1">Batas Maksimal (Rp)</label>
+                                                                                <input
+                                                                                    type="number"
+                                                                                    min="0"
+                                                                                    step="500"
+                                                                                    value={formData.platformFeeMax}
+                                                                                    onChange={e => setFormData({ ...formData, platformFeeMax: e.target.value })}
+                                                                                    className="w-full rounded-xl border border-slate-200 py-2 px-3 text-xs font-bold text-slate-700 bg-white outline-none focus:border-indigo-500"
+                                                                                    placeholder="Contoh: 5000"
+                                                                                />
+                                                                            </div>
+                                                                        )}
+                                                                    </div>
+                                                                )}
+                                                            </div>
+
+                                                            {/* Form API Key hanya jika memilih CUSTOM */}
+                                                            {formData.midtransAccountMode === 'CUSTOM' && (
+                                                                <div className="space-y-4 pt-2 border-t border-indigo-100">
+                                                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                                                        <span className="text-xs font-black text-slate-700 uppercase tracking-wider">Konfigurasi Key Midtrans Custom</span>
+                                                                        <div className="inline-flex rounded-xl bg-white border border-slate-200 p-1">
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => {
+                                                                                    setFormData({ ...formData, midtransMode: 'SANDBOX' });
+                                                                                    setMidtransTestResult(null);
+                                                                                }}
+                                                                                className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${formData.midtransMode === 'SANDBOX'
+                                                                                    ? 'bg-amber-500 text-white shadow-sm'
+                                                                                    : 'text-slate-600 hover:bg-slate-100'
+                                                                                    }`}
+                                                                            >
+                                                                                🧪 Sandbox (Test)
+                                                                            </button>
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => {
+                                                                                    setFormData({ ...formData, midtransMode: 'PRODUCTION' });
+                                                                                    setMidtransTestResult(null);
+                                                                                }}
+                                                                                className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${formData.midtransMode === 'PRODUCTION'
+                                                                                    ? 'bg-emerald-600 text-white shadow-sm'
+                                                                                    : 'text-slate-600 hover:bg-slate-100'
+                                                                                    }`}
+                                                                            >
+                                                                                🚀 Production (Live)
+                                                                            </button>
+                                                                        </div>
+                                                                    </div>
+
+                                                                    <div>
+                                                                        <label className="block text-xs font-black text-slate-600 uppercase tracking-wider mb-1.5 ml-1">
+                                                                            Midtrans Server Key *
+                                                                        </label>
+                                                                        <input
+                                                                            type="password"
+                                                                            value={formData.midtransServerKey}
+                                                                            onChange={e => setFormData({ ...formData, midtransServerKey: e.target.value })}
+                                                                            className="w-full rounded-xl border border-slate-200 py-2.5 px-4 text-xs font-mono text-slate-700 bg-white focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none"
+                                                                            placeholder={
+                                                                                company?.hasMidtransServerKey
+                                                                                    ? `Tersimpan: ${company.midtransServerKeyMasked} (kosongkan jika tidak diganti)`
+                                                                                    : formData.midtransMode === 'PRODUCTION'
+                                                                                        ? 'Mid-server-...'
+                                                                                        : 'SB-Mid-server-...'
+                                                                            }
+                                                                        />
+                                                                    </div>
+
+                                                                    <div>
+                                                                        <label className="block text-xs font-black text-slate-600 uppercase tracking-wider mb-1.5 ml-1">
+                                                                            Midtrans Client Key (Opsional)
+                                                                        </label>
+                                                                        <input
+                                                                            type="password"
+                                                                            value={formData.midtransClientKey}
+                                                                            onChange={e => setFormData({ ...formData, midtransClientKey: e.target.value })}
+                                                                            className="w-full rounded-xl border border-slate-200 py-2.5 px-4 text-xs font-mono text-slate-700 bg-white focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none"
+                                                                            placeholder={
+                                                                                company?.hasMidtransClientKey
+                                                                                    ? `Tersimpan: ${company.midtransClientKeyMasked} (kosongkan jika tidak diganti)`
+                                                                                    : formData.midtransMode === 'PRODUCTION'
+                                                                                        ? 'Mid-client-...'
+                                                                                        : 'SB-Mid-client-...'
+                                                                            }
+                                                                        />
+                                                                    </div>
+                                                                </div>
+                                                            )}
+
+                                                            <div className="flex flex-wrap items-center gap-3">
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={isTestingMidtrans}
+                                                                    onClick={async () => {
+                                                                        setIsTestingMidtrans(true);
+                                                                        setMidtransTestResult(null);
+                                                                        try {
+                                                                            const res = await api.post('/payments/midtrans/test', {
+                                                                                midtransAccountMode: formData.midtransAccountMode,
+                                                                                midtransMode: formData.midtransMode,
+                                                                                midtransServerKey: formData.midtransServerKey
+                                                                            });
+                                                                            setMidtransTestResult({ ok: true, text: res.data?.message || 'Koneksi Midtrans berhasil!' });
+                                                                        } catch (err: any) {
+                                                                            setMidtransTestResult({
+                                                                                ok: false,
+                                                                                text: err?.response?.data?.error || 'Gagal menguji koneksi Midtrans.'
+                                                                            });
+                                                                        } finally {
+                                                                            setIsTestingMidtrans(false);
+                                                                        }
+                                                                    }}
+                                                                    className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 transition-colors"
+                                                                >
+                                                                    {isTestingMidtrans ? 'Menguji Koneksi...' : '🔌 Tes Koneksi Midtrans'}
+                                                                </button>
+                                                                {midtransTestResult && (
+                                                                    <span className={`text-xs font-bold ${midtransTestResult.ok ? 'text-emerald-700' : 'text-rose-600'}`}>
+                                                                        {midtransTestResult.ok ? '✓ ' : '✗ '}{midtransTestResult.text}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+
+                                                            <div className="p-3 bg-white border border-slate-200 rounded-xl">
+                                                                <div className="flex items-center justify-between gap-2">
+                                                                    <div className="min-w-0 overflow-x-auto">
+                                                                        <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest block">Payment Notification URL (Webhook Midtrans)</span>
+                                                                        <span className="text-xs font-mono font-bold text-slate-700 select-all whitespace-nowrap">https://api.aivola.id/api/payments/midtrans/webhook</span>
+                                                                    </div>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            navigator.clipboard.writeText('https://api.aivola.id/api/payments/midtrans/webhook');
+                                                                            alert('URL Webhook Midtrans berhasil disalin!');
+                                                                        }}
+                                                                        className="px-3 py-1.5 shrink-0 text-xs font-bold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors"
+                                                                    >
+                                                                        Salin URL
+                                                                    </button>
+                                                                </div>
+                                                                <p className="text-[10px] text-slate-400 mt-2">
+                                                                    Paste URL ini 1 kali di <b>Dashboard Midtrans Aivola &gt; Settings &gt; Configuration &gt; Payment Notification URL</b>.
+                                                                </p>
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
+
+                                            {/* MODE QRIS STATIS */}
+                                            {formData.paymentGateway === 'STATIC' && (
+                                                <div className="p-3 rounded-xl border bg-slate-50 border-slate-200 text-slate-700 text-xs">
+                                                    <b>📷 Mode QRIS Statis / Manual aktif.</b> Pelanggan Aivola GO akan melihat gambar QRIS statis &amp; daftar rekening bank perusahaan Anda, dan kasir memverifikasi pembayaran secara manual.
+                                                </div>
+                                            )}
+                                        </div>
+                                    </>
+                                )}
 
                                 <div className="pt-8 border-t border-slate-100">
                                     <div className="flex items-center gap-2 mb-6">
@@ -1418,7 +1690,7 @@ export default function CompanyProfilePage() {
                             </form>
                         </div>
 
-                        
+
                         {/* Integration Section */}
                         <div className="bg-gradient-to-br from-indigo-600 to-blue-700 rounded-2xl p-1 shadow-2xl shadow-blue-500/20">
                             <div className="bg-slate-900 rounded-[14px] p-8">

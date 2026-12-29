@@ -3,6 +3,7 @@ import { createServer } from 'http';
 import { Server } from 'socket.io';
 import dotenv from 'dotenv';
 import path from 'path';
+import { resolveMidtransConfig, calculatePlatformFee, resolveActiveGateway, createMidtransSnapTransaction, registerMidtransRoutes } from './src/lib/midtrans';
 
 // --- INITIALIZE ENVIRONMENT FIRST ---
 dotenv.config({ path: path.resolve(__dirname, '.env') });
@@ -213,6 +214,16 @@ const runAutoMigration = async () => {
     `ALTER TABLE "Payroll" ADD COLUMN IF NOT EXISTS "transportAllowance" DOUBLE PRECISION NOT NULL DEFAULT 0`,
     `ALTER TABLE "Company" ADD COLUMN IF NOT EXISTS "mealAllowanceType" TEXT NOT NULL DEFAULT 'MONTHLY'`,
     `ALTER TABLE "Company" ADD COLUMN IF NOT EXISTS "transportAllowanceType" TEXT NOT NULL DEFAULT 'MONTHLY'`,
+    `ALTER TABLE "Company" ADD COLUMN IF NOT EXISTS "paymentGateway" TEXT DEFAULT 'MIDTRANS'`,
+    `ALTER TABLE "Company" ADD COLUMN IF NOT EXISTS "midtransAccountMode" TEXT DEFAULT 'AIVOLA'`,
+    `ALTER TABLE "Company" ADD COLUMN IF NOT EXISTS "midtransMode" TEXT DEFAULT 'SANDBOX'`,
+    `ALTER TABLE "Company" ADD COLUMN IF NOT EXISTS "midtransServerKey" TEXT`,
+    `ALTER TABLE "Company" ADD COLUMN IF NOT EXISTS "midtransClientKey" TEXT`,
+    `ALTER TABLE "Company" ADD COLUMN IF NOT EXISTS "platformFeeEnabled" BOOLEAN NOT NULL DEFAULT true`,
+    `ALTER TABLE "Company" ADD COLUMN IF NOT EXISTS "platformFeeType" TEXT NOT NULL DEFAULT 'FLAT'`,
+    `ALTER TABLE "Company" ADD COLUMN IF NOT EXISTS "platformFeeValue" DOUBLE PRECISION NOT NULL DEFAULT 1000`,
+    `ALTER TABLE "Company" ADD COLUMN IF NOT EXISTS "platformFeeMax" DOUBLE PRECISION`,
+    `ALTER TABLE "Sale" ADD COLUMN IF NOT EXISTS "platformFee" DOUBLE PRECISION NOT NULL DEFAULT 0`,
     `CREATE TABLE IF NOT EXISTS "CustomerTransaction" (
       "id" SERIAL PRIMARY KEY,
       "companyId" INTEGER NOT NULL,
@@ -2985,6 +2996,14 @@ app.get('/api/companies/public/:id', async (req: Request, res: Response) => {
         allowCashPayment: true,
         allowBankTransfer: true,
         allowQrisPayment: true,
+        paymentGateway: true,
+        midtransAccountMode: true,
+        midtransMode: true,
+        midtransServerKey: true,
+        platformFeeEnabled: true,
+        platformFeeType: true,
+        platformFeeValue: true,
+        platformFeeMax: true,
         xenditMode: true,
         xenditSecretKey: true
       }
@@ -2992,11 +3011,19 @@ app.get('/api/companies/public/:id', async (req: Request, res: Response) => {
     if (!company) {
       return res.status(404).json({ error: 'Perusahaan tidak ditemukan' });
     }
-    // Jangan pernah kirim secret key ke publik — cukup flag apakah Xendit aktif
-    const { xenditSecretKey, xenditMode, ...publicCompany } = company;
+    // Jangan pernah kirim secret key ke publik — cukup flag apakah Online Payment (Midtrans/Xendit) aktif
+    const activeGateway = resolveActiveGateway(company, resolveXenditSecret);
+    const onlinePaymentEnabled = activeGateway === 'MIDTRANS' || activeGateway === 'XENDIT';
+    const { xenditSecretKey, xenditMode, midtransServerKey, midtransAccountMode, ...publicCompany } = company;
     res.json({
       ...publicCompany,
-      xenditEnabled: !!resolveXenditSecret({ xenditMode, xenditSecretKey })
+      activePaymentGateway: activeGateway,
+      onlinePaymentEnabled,
+      platformFeeEnabled: onlinePaymentEnabled ? (company.platformFeeEnabled ?? true) : false,
+      platformFeeType: company.platformFeeType || 'FLAT',
+      platformFeeValue: Number(company.platformFeeValue ?? 1000),
+      platformFeeMax: company.platformFeeMax ?? null,
+      xenditEnabled: onlinePaymentEnabled
     });
   } catch (error) {
     console.error('[ERROR] Gagal mengambil data perusahaan publik:', error);
@@ -3459,10 +3486,12 @@ app.get('/api/companies', tenantMiddleware, async (req: Request, res: Response) 
     });
 
     const mappedCompanies = companies.map(c => {
-      const { users, ...rest } = c;
+      const { users, xenditSecretKey: _xs, xenditWebhookToken: _xw, midtransServerKey: _ms, midtransClientKey: _mc, ...rest } = c;
       const mainAdmin = users && users.length > 0 ? users[0] : null;
       return {
         ...rest,
+        hasXenditSecretKey: !!_xs,
+        hasMidtransServerKey: !!_ms,
         adminEmail: mainAdmin?.email || '',
         adminName: mainAdmin?.name || ''
       };
@@ -3629,16 +3658,30 @@ app.get('/api/companies/my', tenantMiddleware, async (req: Request, res: Respons
     const expiryLevel = await getTenantExpiryLevel(tenantId);
     // Prevent 304 Not Modified caching issues that break module detection
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
-    // Jangan kirim secret Xendit utuh ke browser
-    const { xenditSecretKey, xenditWebhookToken, ...safeCompany } = company;
+    // Jangan kirim secret Xendit / Midtrans utuh ke browser
+    const { xenditSecretKey, xenditWebhookToken, midtransServerKey, midtransClientKey, ...safeCompany } = company;
+    const platformMidtransKey = process.env.MIDTRANS_SERVER_KEY?.trim() || '';
     res.json({
       ...safeCompany,
+      paymentGateway: company.paymentGateway || 'MIDTRANS',
+      midtransAccountMode: company.midtransAccountMode || 'AIVOLA',
+      midtransMode: company.midtransMode || 'SANDBOX',
+      platformFeeEnabled: company.platformFeeEnabled ?? true,
+      platformFeeType: company.platformFeeType || 'FLAT',
+      platformFeeValue: Number(company.platformFeeValue ?? 1000),
+      platformFeeMax: company.platformFeeMax ?? null,
       expiryLevel,
       hasXenditSecretKey: !!xenditSecretKey,
       xenditSecretKeyMasked: maskSecret(xenditSecretKey),
       hasXenditWebhookToken: !!xenditWebhookToken,
       xenditWebhookTokenMasked: maskSecret(xenditWebhookToken),
-      xenditPlatformAvailable: !!process.env.XENDIT_SECRET_KEY
+      xenditPlatformAvailable: !!process.env.XENDIT_SECRET_KEY,
+      hasMidtransServerKey: !!midtransServerKey,
+      midtransServerKeyMasked: maskSecret(midtransServerKey),
+      hasMidtransClientKey: !!midtransClientKey,
+      midtransClientKeyMasked: maskSecret(midtransClientKey),
+      midtransPlatformAvailable: !!platformMidtransKey,
+      midtransPlatformIsProduction: !!platformMidtransKey && !platformMidtransKey.startsWith('SB-') && process.env.MIDTRANS_IS_PRODUCTION !== 'false'
     });
   } catch (error) {
     res.status(500).json({ error: 'Gagal mengambil data perusahaan' });
@@ -4909,8 +4952,114 @@ app.patch('/api/companies/my', tenantMiddleware, async (req: Request, res: Respo
     };
     const safeParseInt = parseIntNum;
 
+    // --- VALIDASI PENGATURAN PAYMENT GATEWAY (MIDTRANS AIVOLA/CUSTOM / XENDIT / STATIC) ---
+    const requesterRole = String((req as any).userRole || '').toUpperCase();
+    const isSuperAdmin = requesterRole === 'SUPERADMIN';
+
+    const paymentGatewayInput: string | undefined = typeof req.body.paymentGateway === 'string'
+      ? req.body.paymentGateway.trim().toUpperCase()
+      : undefined;
+    if (paymentGatewayInput !== undefined && !['MIDTRANS', 'XENDIT', 'STATIC'].includes(paymentGatewayInput)) {
+      return res.status(400).json({ error: 'Pilihan Payment Gateway tidak valid (harus MIDTRANS, XENDIT, atau STATIC).' });
+    }
+
+    const midtransAccountModeInput: string | undefined = isSuperAdmin && typeof req.body.midtransAccountMode === 'string'
+      ? req.body.midtransAccountMode.trim().toUpperCase()
+      : undefined;
+    if (midtransAccountModeInput !== undefined && midtransAccountModeInput !== 'AIVOLA' && midtransAccountModeInput !== 'CUSTOM') {
+      return res.status(400).json({ error: 'Mode Akun Midtrans tidak valid (harus AIVOLA atau CUSTOM).' });
+    }
+
+    const midtransModeInput: string | undefined = isSuperAdmin && typeof req.body.midtransMode === 'string'
+      ? req.body.midtransMode.trim().toUpperCase()
+      : undefined;
+    if (midtransModeInput !== undefined && midtransModeInput !== 'SANDBOX' && midtransModeInput !== 'PRODUCTION') {
+      return res.status(400).json({ error: 'Mode Midtrans tidak valid (harus SANDBOX atau PRODUCTION).' });
+    }
+    const newMidtransServerKey = isSuperAdmin && typeof req.body.midtransServerKey === 'string' ? req.body.midtransServerKey.trim() : '';
+    const newMidtransClientKey = isSuperAdmin && typeof req.body.midtransClientKey === 'string' ? req.body.midtransClientKey.trim() : '';
+
+    if (newMidtransServerKey && !newMidtransServerKey.startsWith('SB-Mid-server-') && !newMidtransServerKey.startsWith('Mid-server-')) {
+      return res.status(400).json({ error: 'Format Midtrans Server Key tidak valid (harus diawali "SB-Mid-server-" atau "Mid-server-").' });
+    }
+    if (newMidtransClientKey && !newMidtransClientKey.startsWith('SB-Mid-client-') && !newMidtransClientKey.startsWith('Mid-client-')) {
+      return res.status(400).json({ error: 'Format Midtrans Client Key tidak valid (harus diawali "SB-Mid-client-" atau "Mid-client-").' });
+    }
+
+    const existingGatewayInfo = await prisma.company.findUnique({
+      where: { id: tenantId },
+      select: { paymentGateway: true, midtransAccountMode: true, midtransMode: true, midtransServerKey: true, xenditSecretKey: true }
+    });
+    const effectiveGateway = paymentGatewayInput || (existingGatewayInfo?.paymentGateway || 'MIDTRANS').toUpperCase();
+    const effectiveMidtransAccountMode = midtransAccountModeInput || (existingGatewayInfo?.midtransAccountMode || 'AIVOLA').toUpperCase();
+    const effectiveMidtransMode = midtransModeInput || (existingGatewayInfo?.midtransMode || 'SANDBOX').toUpperCase();
+
+    if (effectiveMidtransAccountMode === 'CUSTOM') {
+      if (newMidtransServerKey) {
+        if (effectiveMidtransMode === 'SANDBOX' && newMidtransServerKey.startsWith('Mid-server-')) {
+          return res.status(400).json({ error: 'Server Key Production tidak cocok dengan mode Sandbox. Pilih mode Production atau masukkan key Sandbox (SB-Mid-server-...).' });
+        }
+        if (effectiveMidtransMode === 'PRODUCTION' && newMidtransServerKey.startsWith('SB-Mid-server-')) {
+          return res.status(400).json({ error: 'Server Key Sandbox tidak cocok dengan mode Production. Pilih mode Sandbox atau masukkan key Production (Mid-server-...).' });
+        }
+      } else if (effectiveGateway === 'MIDTRANS' && existingGatewayInfo?.midtransServerKey) {
+        const savedKey = existingGatewayInfo.midtransServerKey.trim();
+        if (effectiveMidtransMode === 'PRODUCTION' && savedKey.startsWith('SB-')) {
+          return res.status(400).json({ error: 'Key yang tersimpan masih Sandbox. Masukkan Server Key Production (Mid-server-...) saat beralih ke mode Production.' });
+        }
+        if (effectiveMidtransMode === 'SANDBOX' && savedKey.startsWith('Mid-server-')) {
+          return res.status(400).json({ error: 'Key yang tersimpan adalah Production. Masukkan Server Key Sandbox (SB-Mid-server-...) saat beralih ke mode Sandbox.' });
+        }
+      }
+      if (newMidtransClientKey) {
+        if (effectiveMidtransMode === 'SANDBOX' && newMidtransClientKey.startsWith('Mid-client-')) {
+          return res.status(400).json({ error: 'Client Key Production tidak cocok dengan mode Sandbox. Gunakan key Sandbox (SB-Mid-client-...).' });
+        }
+        if (effectiveMidtransMode === 'PRODUCTION' && newMidtransClientKey.startsWith('SB-Mid-client-')) {
+          return res.status(400).json({ error: 'Client Key Sandbox tidak cocok dengan mode Production. Gunakan key Production (Mid-client-...).' });
+        }
+      }
+      if (effectiveGateway === 'MIDTRANS' && !newMidtransServerKey && !existingGatewayInfo?.midtransServerKey) {
+        return res.status(400).json({ error: 'Mode Midtrans Custom membutuhkan Server Key. Masukkan Server Key atau pilih Akun Midtrans Aivola (Default).' });
+      }
+    }
+
+    let platformFeeEnabledUpdate: boolean | undefined = undefined;
+    let platformFeeTypeUpdate: string | undefined = undefined;
+    let platformFeeValueUpdate: number | undefined = undefined;
+    let platformFeeMaxUpdate: number | null | undefined = undefined;
+    if (isSuperAdmin) {
+      if (req.body.platformFeeEnabled !== undefined) {
+        platformFeeEnabledUpdate = req.body.platformFeeEnabled === true || req.body.platformFeeEnabled === 'true';
+      }
+      if (typeof req.body.platformFeeType === 'string') {
+        const ft = req.body.platformFeeType.trim().toUpperCase();
+        if (ft !== 'FLAT' && ft !== 'PERCENTAGE') {
+          return res.status(400).json({ error: 'Tipe Biaya Layanan tidak valid (harus FLAT atau PERCENTAGE).' });
+        }
+        platformFeeTypeUpdate = ft;
+      }
+      if (req.body.platformFeeValue !== undefined && req.body.platformFeeValue !== '') {
+        const fv = Number(req.body.platformFeeValue);
+        if (!Number.isFinite(fv) || fv < 0) {
+          return res.status(400).json({ error: 'Nominal Biaya Layanan harus berupa angka >= 0.' });
+        }
+        platformFeeValueUpdate = fv;
+      }
+      if (req.body.platformFeeMax !== undefined) {
+        if (req.body.platformFeeMax === '' || req.body.platformFeeMax === null) {
+          platformFeeMaxUpdate = null;
+        } else {
+          const fm = Number(req.body.platformFeeMax);
+          if (!Number.isFinite(fm) || fm < 0) {
+            return res.status(400).json({ error: 'Batas maksimal Biaya Layanan tidak valid.' });
+          }
+          platformFeeMaxUpdate = fm;
+        }
+      }
+    }
+
     // --- VALIDASI PENGATURAN XENDIT ---
-    // Browser hanya menerima key yang tersamar, jadi input kosong = "pertahankan key lama".
     const xenditModeInput: string | undefined = req.body.xenditMode;
     if (xenditModeInput !== undefined && xenditModeInput !== 'AIVOLA' && xenditModeInput !== 'CUSTOM') {
       return res.status(400).json({ error: 'Mode Xendit tidak valid.' });
@@ -4920,9 +5069,8 @@ app.patch('/api/companies/my', tenantMiddleware, async (req: Request, res: Respo
     if (newSecretKey && !newSecretKey.startsWith('xnd_')) {
       return res.status(400).json({ error: 'Format Xendit Secret Key tidak valid (harus diawali "xnd_").' });
     }
-    if (xenditModeInput === 'CUSTOM' && !newSecretKey) {
-      const existing = await prisma.company.findUnique({ where: { id: tenantId }, select: { xenditSecretKey: true } });
-      if (!existing?.xenditSecretKey) {
+    if (effectiveGateway === 'XENDIT' && xenditModeInput === 'CUSTOM' && !newSecretKey) {
+      if (!existingGatewayInfo?.xenditSecretKey) {
         return res.status(400).json({ error: 'Mode Xendit Custom membutuhkan Secret API Key. Isi Secret Key atau pilih Akun Xendit Aivola.' });
       }
     }
@@ -4976,6 +5124,15 @@ app.patch('/api/companies/my', tenantMiddleware, async (req: Request, res: Respo
         openTime: req.body.openTime !== undefined ? req.body.openTime : undefined,
         closeTime: req.body.closeTime !== undefined ? req.body.closeTime : undefined,
         isOpenManual: req.body.isOpenManual !== undefined ? !!req.body.isOpenManual : undefined,
+        paymentGateway: paymentGatewayInput !== undefined ? paymentGatewayInput : undefined,
+        midtransAccountMode: midtransAccountModeInput !== undefined ? midtransAccountModeInput : undefined,
+        midtransMode: midtransModeInput !== undefined ? midtransModeInput : undefined,
+        midtransServerKey: newMidtransServerKey ? newMidtransServerKey : undefined,
+        midtransClientKey: newMidtransClientKey ? newMidtransClientKey : undefined,
+        platformFeeEnabled: platformFeeEnabledUpdate,
+        platformFeeType: platformFeeTypeUpdate,
+        platformFeeValue: platformFeeValueUpdate,
+        platformFeeMax: platformFeeMaxUpdate,
         xenditMode: xenditModeInput !== undefined ? xenditModeInput : undefined,
         xenditSecretKey: newSecretKey ? newSecretKey : undefined,
         xenditWebhookToken: newWebhookToken ? newWebhookToken : undefined
@@ -4983,7 +5140,7 @@ app.patch('/api/companies/my', tenantMiddleware, async (req: Request, res: Respo
     });
 
     console.log(`[SUCCESS] Company Profile Updated for Tenant: ${tenantId}`);
-    const { xenditSecretKey: _sk, xenditWebhookToken: _wt, ...safeUpdatedCompany } = updatedCompany;
+    const { xenditSecretKey: _sk, xenditWebhookToken: _wt, midtransServerKey: _msk, midtransClientKey: _mck, ...safeUpdatedCompany } = updatedCompany;
     res.json({ message: 'Profil perusahaan berhasil diperbarui', company: safeUpdatedCompany });
   } catch (error) {
     console.error('[ERROR] Gagal memperbarui profil perusahaan:', error);
@@ -5115,7 +5272,8 @@ app.patch('/api/companies/:id', tenantMiddleware, async (req: Request, res: Resp
 
     console.log(`[DEBUG PATCH /companies/:id] Successfully saved, NEW ADMIN LIMIT in DB: ${updatedCompany.adminLimit}`);
 
-    res.json({ message: 'Data klien berhasil diperbarui', company: updatedCompany });
+    const { xenditSecretKey: _xs2, xenditWebhookToken: _xw2, midtransServerKey: _ms2, midtransClientKey: _mc2, ...safePatchedCompany } = updatedCompany;
+    res.json({ message: 'Data klien berhasil diperbarui', company: safePatchedCompany });
   } catch (error: any) {
     console.error('Update Company Error:', error);
     res.status(500).json({ error: 'Gagal memperbarui data klien: ' + error.message });
@@ -22240,36 +22398,78 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
       timeout: 30000
     });
 
-    // Fetch Payment Settings & Static QR from Company profile
-    const companyInfo = await prisma.company.findUnique({
-      where: { id: tenantId },
-      select: {
-        qrisUrl: true,
-        paymentInstructions: true,
-        xenditMode: true,
-        xenditSecretKey: true
-      }
-    });
+    // Fetch Payment Settings & Static QR from Company profile (+ Branch name for multi-branch Midtrans metadata)
+    const [companyInfo, branchInfo] = await Promise.all([
+      prisma.company.findUnique({
+        where: { id: tenantId },
+        select: {
+          name: true,
+          qrisUrl: true,
+          paymentInstructions: true,
+          paymentGateway: true,
+          midtransAccountMode: true,
+          midtransMode: true,
+          midtransServerKey: true,
+          midtransClientKey: true,
+          platformFeeEnabled: true,
+          platformFeeType: true,
+          platformFeeValue: true,
+          platformFeeMax: true,
+          xenditMode: true,
+          xenditSecretKey: true
+        }
+      }),
+      finalBranchId
+        ? prisma.branch.findUnique({ where: { id: Number(finalBranchId) }, select: { id: true, name: true } })
+        : Promise.resolve(null)
+    ]);
     const qrisUrl = companyInfo?.qrisUrl || null;
     const paymentInstructions = companyInfo?.paymentInstructions || null;
 
-    let invoiceUrl = null;
+    let invoiceUrl: string | null = null;
+    let appliedPlatformFee = 0;
 
-    // --- DYNAMIC XENDIT PAYMENT GATEWAY (Aivola Default vs Client Custom) ---
-    // Berlaku untuk "QRIS / Transfer (Online Payment)" (Pick-up/Delivery) dan "QRIS" (Dine-in)
-    const isXenditEligibleMethod = result.paymentMethod.includes('Online Payment') || result.paymentMethod === 'QRIS';
-    if (isXenditEligibleMethod) {
+    // --- DYNAMIC ONLINE PAYMENT GATEWAY (MIDTRANS AIVOLA/CUSTOM vs XENDIT vs STATIC QRIS) ---
+    const isOnlinePaymentEligible = result.paymentMethod.includes('Online Payment') || result.paymentMethod === 'QRIS';
+    const activeGateway = resolveActiveGateway(companyInfo, resolveXenditSecret);
+
+    if (isOnlinePaymentEligible && activeGateway === 'MIDTRANS' && companyInfo) {
+      const customerNameForSnap = (typeof notes === 'string' && notes.match(/Guest Name:\s*([^\n]+)/i)?.[1]?.trim()) || 'Pelanggan Aivola';
+      const snapRes = await createMidtransSnapTransaction({
+        company: companyInfo,
+        tenantId,
+        branch: branchInfo,
+        invoiceNumber: result.invoiceNumber,
+        orderAmount: Number(result.totalAmount) || 0,
+        customerName: customerNameForSnap,
+        customerEmail: result.customerEmail
+      });
+      invoiceUrl = snapRes.invoiceUrl;
+      appliedPlatformFee = snapRes.platformFee;
+      if (invoiceUrl) {
+        await prisma.sale.update({
+          where: { id: result.saleId },
+          data: {
+            platformFee: appliedPlatformFee,
+            notes: notes ? `${notes}\n[MIDTRANS] ${invoiceUrl}` : `[MIDTRANS] ${invoiceUrl}`
+          }
+        });
+      }
+    } else if (isOnlinePaymentEligible && activeGateway === 'XENDIT') {
       const activeXenditSecret = resolveXenditSecret(companyInfo);
+      const orderAmountRounded = Math.round(Number(result.totalAmount) || 0);
+      const platformFee = calculatePlatformFee(companyInfo, orderAmountRounded, true);
+      const grossAmount = orderAmountRounded + platformFee;
 
-      if (activeXenditSecret) {
+      if (activeXenditSecret && grossAmount >= 1) {
         console.log(`[XENDIT] Using ${companyInfo?.xenditMode === 'CUSTOM' ? 'CLIENT CUSTOM' : 'AIVOLA DEFAULT'} Xendit Account for Tenant: ${tenantId}`);
         try {
           const axios = require('axios');
           const xenditRes = await axios.post('https://api.xendit.co/v2/invoices', {
             external_id: result.invoiceNumber,
-            amount: result.totalAmount,
+            amount: grossAmount,
             payer_email: result.customerEmail || 'customer@aivola.id',
-            description: `Pembayaran Pesanan Aivola GO: ${result.invoiceNumber}`,
+            description: `Pembayaran Pesanan Aivola GO: ${result.invoiceNumber}${platformFee > 0 ? ` (termasuk Biaya Layanan Rp ${platformFee})` : ''}`,
             success_redirect_url: 'https://aivolago.vercel.app/'
           }, {
             headers: {
@@ -22278,25 +22478,29 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
           });
 
           invoiceUrl = xenditRes.data.invoice_url;
-
-          // Simpan URL di notes sebagai referensi
-          await prisma.sale.update({
-            where: { id: result.saleId },
-            data: { notes: notes ? `${notes}\n[XENDIT] ${invoiceUrl}` : `[XENDIT] ${invoiceUrl}` }
-          });
+          if (invoiceUrl) {
+            appliedPlatformFee = platformFee;
+            await prisma.sale.update({
+              where: { id: result.saleId },
+              data: {
+                platformFee: appliedPlatformFee,
+                notes: notes ? `${notes}\n[XENDIT] ${invoiceUrl}` : `[XENDIT] ${invoiceUrl}`
+              }
+            });
+          }
         } catch (err: any) {
-          // Jika Xendit gagal, QRIS statis tetap dikirim sebagai cadangan
           console.error("[XENDIT ERROR]:", err.response?.data || err.message);
         }
-      } else {
-        console.warn(`[XENDIT] Nonaktif untuk Tenant ${tenantId} (Mode: ${companyInfo?.xenditMode || 'AIVOLA'}) — memakai QRIS statis`);
       }
+    } else if (isOnlinePaymentEligible) {
+      console.warn(`[PAYMENT] Online gateway nonaktif untuk Tenant ${tenantId} (Gateway: ${companyInfo?.paymentGateway || 'MIDTRANS'}) — memakai QRIS statis`);
     }
 
     res.status(201).json({
       ...result,
+      platformFee: appliedPlatformFee,
+      grandTotalWithFee: Number(result.totalAmount) + appliedPlatformFee,
       invoiceUrl,
-      // QRIS statis hanya dikirim jika tidak ada invoice Xendit, supaya pelanggan tidak bayar dobel
       qrisUrl: invoiceUrl ? null : qrisUrl,
       paymentInstructions
     });
@@ -28431,6 +28635,9 @@ app.post('/api/payments/xendit/webhook', async (req: Request, res: Response) => 
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });
+
+// Register Midtrans Test, Superadmin Settlement Report, and Webhook routes
+registerMidtransRoutes(app, prisma, tenantMiddleware, io, branchSockets);
 
 // --- AI SUPPORT ASSISTANT ---
 const { GoogleGenerativeAI } = require('@google/generative-ai');

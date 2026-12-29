@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -27,8 +28,15 @@ class CartScreen extends StatefulWidget {
 }
 
 class _CartScreenState extends State<CartScreen> {
+  static const String _onlineGatewayLabel = "Online Payment (QRIS / E-Wallet / VA)";
+  static const String _manualOnlineLabel = "QRIS / Transfer (Online Payment)";
+  static const String _cashLabel = "Bayar di Kasir";
+  static const String _manualBankLabel = "Transfer Bank";
+  static const String _manualQrisLabel = "QRIS";
+
   String _deliveryMethod = "Dine-in"; // Default
-  String _paymentMethod = "Bayar di Kasir"; // Default
+  String _paymentMethod = _cashLabel; // Default
+  bool _hasUserSelectedPayment = false;
   String _orderType = "Pesanan Langsung";
   List<Voucher> _claimedVouchers = [];
   bool _loadingVouchers = false;
@@ -91,8 +99,13 @@ class _CartScreenState extends State<CartScreen> {
     final brandingProvider = Provider.of<BrandingProvider>(context);
     final bankAccounts = brandingProvider.bankAccounts;
 
-    // Safety check: if the currently selected delivery method is no longer allowed, 
-    // automatically switch to the next available one. This happens when the API 
+    final bool isPreOrder =
+        (!brandingProvider.allowOnlineOrder && brandingProvider.allowPreOrder) ||
+        _orderType == "Pre-Order";
+    final bool isOnlineGateway = brandingProvider.xenditEnabled;
+
+    // Safety check: if the currently selected delivery method is no longer allowed,
+    // automatically switch to the next available one. This happens when the API
     // returns updated merchant settings after initState.
     if (_deliveryMethod == 'Dine-in' && !brandingProvider.allowDineIn) {
       if (brandingProvider.allowPickUp) {
@@ -100,22 +113,62 @@ class _CartScreenState extends State<CartScreen> {
       } else if (brandingProvider.allowDelivery) {
         _deliveryMethod = 'Delivery';
       }
-      _paymentMethod = 'QRIS / Transfer (Online Payment)';
+      _hasUserSelectedPayment = false;
     } else if (_deliveryMethod == 'Pick-up' && !brandingProvider.allowPickUp) {
       if (brandingProvider.allowDelivery) {
         _deliveryMethod = 'Delivery';
+      } else if (brandingProvider.allowDineIn) {
+        _deliveryMethod = 'Dine-in';
       }
-      _paymentMethod = 'QRIS / Transfer (Online Payment)';
+      _hasUserSelectedPayment = false;
+    } else if (_deliveryMethod == 'Delivery' && !brandingProvider.allowDelivery) {
+      if (brandingProvider.allowPickUp) {
+        _deliveryMethod = 'Pick-up';
+      } else if (brandingProvider.allowDineIn) {
+        _deliveryMethod = 'Dine-in';
+      }
+      _hasUserSelectedPayment = false;
     }
 
-    // Safety check for payment method
-    if (_deliveryMethod == "Dine-in") {
-      if (_paymentMethod != "Bayar di Kasir" && _paymentMethod != "Transfer Bank" && _paymentMethod != "QRIS") {
-        _paymentMethod = "Bayar di Kasir";
+    // Safety check & default resolution for payment method
+    if (isOnlineGateway) {
+      if (isPreOrder || _deliveryMethod != "Dine-in") {
+        // Pick-up, Delivery, dan Pre-Order wajib pembayaran online otomatis
+        _paymentMethod = _onlineGatewayLabel;
+      } else {
+        // Dine-in dengan Midtrans/Xendit: default Pembayaran Online, opsional Bayar di Kasir
+        final allowed = <String>[
+          _onlineGatewayLabel,
+          if (brandingProvider.allowCashPayment) _cashLabel,
+        ];
+        if (!_hasUserSelectedPayment || !allowed.contains(_paymentMethod)) {
+          _paymentMethod = _onlineGatewayLabel;
+        }
       }
     } else {
-      if (_paymentMethod != "QRIS / Transfer (Online Payment)") {
-        _paymentMethod = "QRIS / Transfer (Online Payment)";
+      // Mode QRIS statis / manual (tanpa payment gateway)
+      if (isPreOrder || _deliveryMethod != "Dine-in") {
+        final allowed = <String>[
+          if (brandingProvider.allowQrisPayment || brandingProvider.allowBankTransfer)
+            _manualOnlineLabel,
+          if (!isPreOrder && brandingProvider.allowCashPayment) _cashLabel,
+        ];
+        if (allowed.isEmpty) {
+          _paymentMethod = _manualOnlineLabel;
+        } else if (!allowed.contains(_paymentMethod)) {
+          _paymentMethod = allowed.first;
+        }
+      } else {
+        final allowed = <String>[
+          if (brandingProvider.allowCashPayment) _cashLabel,
+          if (brandingProvider.allowBankTransfer) _manualBankLabel,
+          if (brandingProvider.allowQrisPayment) _manualQrisLabel,
+        ];
+        if (allowed.isEmpty) {
+          _paymentMethod = _cashLabel;
+        } else if (!allowed.contains(_paymentMethod)) {
+          _paymentMethod = allowed.first;
+        }
       }
     }
 
@@ -344,10 +397,14 @@ class _CartScreenState extends State<CartScreen> {
   }
 
   void _onOrderTypeChanged(String type) {
+    final branding = Provider.of<BrandingProvider>(context, listen: false);
     setState(() {
       _orderType = type;
+      _hasUserSelectedPayment = false;
       if (type == "Pre-Order") {
-        _paymentMethod = "QRIS / Transfer (Online Payment)"; // PO selalu online payment
+        _paymentMethod = branding.xenditEnabled ? _onlineGatewayLabel : _manualOnlineLabel;
+      } else if (_deliveryMethod == "Dine-in") {
+        _paymentMethod = branding.xenditEnabled ? _onlineGatewayLabel : _cashLabel;
       }
     });
   }
@@ -417,13 +474,17 @@ class _CartScreenState extends State<CartScreen> {
   }
 
   void _onDeliveryMethodChanged(String method) {
+    final branding = Provider.of<BrandingProvider>(context, listen: false);
     setState(() {
       _deliveryMethod = method;
-      // Set default payment based on delivery method
-      if (method == "Dine-in") {
-        _paymentMethod = "Bayar di Kasir";
+      _hasUserSelectedPayment = false;
+      // Set default payment based on delivery method & active payment gateway
+      if (branding.xenditEnabled) {
+        _paymentMethod = _onlineGatewayLabel;
+      } else if (method == "Dine-in" && _orderType != "Pre-Order") {
+        _paymentMethod = _cashLabel;
       } else {
-        _paymentMethod = "QRIS / Transfer (Online Payment)";
+        _paymentMethod = _manualOnlineLabel;
       }
     });
   }
@@ -645,6 +706,13 @@ class _CartScreenState extends State<CartScreen> {
   }
 
   Widget _buildSummaryPanel(CartProvider cartProvider, BrandingProvider brandingProvider, Color primaryColor) {
+    final bool isOnlineGatewayMethod = _paymentMethod.contains('Online Payment') || _paymentMethod == 'QRIS';
+    final double platformFee = brandingProvider.calculatePlatformFee(
+      cartProvider.totalAmount,
+      isOnlinePayment: isOnlineGatewayMethod,
+    );
+    final double grandTotalWithFee = cartProvider.totalAmount + platformFee;
+
     return Container(
       padding: EdgeInsets.all(25),
       decoration: BoxDecoration(
@@ -659,13 +727,17 @@ class _CartScreenState extends State<CartScreen> {
             _buildSummaryRow("Diskon Promo", "- ${CurrencyFormat.convertToIdr(cartProvider.discountAmount, 0)}", Colors.orangeAccent),
           if (cartProvider.isUsingPoints)
             _buildSummaryRow("Diskon Poin", "- ${CurrencyFormat.convertToIdr(cartProvider.pointsDiscount, 0)}", Colors.blueAccent),
-          _buildSummaryRow("Biaya Layanan", "Rp0", Colors.greenAccent),
+          _buildSummaryRow(
+            "Biaya Layanan Aplikasi",
+            platformFee > 0 ? CurrencyFormat.convertToIdr(platformFee, 0) : "Rp0",
+            platformFee > 0 ? Colors.white70 : Colors.greenAccent,
+          ),
           Divider(color: Colors.white.withOpacity(0.05), height: 30),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text("Total Bayar", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
-              Text(CurrencyFormat.convertToIdr(cartProvider.totalAmount, 0), style: GoogleFonts.outfit(color: primaryColor, fontWeight: FontWeight.bold, fontSize: 24)),
+              Text(CurrencyFormat.convertToIdr(grandTotalWithFee, 0), style: GoogleFonts.outfit(color: primaryColor, fontWeight: FontWeight.bold, fontSize: 24)),
             ],
           ),
           SizedBox(height: 25),
@@ -791,9 +863,15 @@ class _CartScreenState extends State<CartScreen> {
     if (response['success'] == true) {
       cartProvider.clearCart();
       final invoiceUrl = response['invoiceUrl'];
+      final invoiceNumber = response['invoiceNumber']?.toString();
       if (invoiceUrl != null && invoiceUrl.toString().isNotEmpty) {
-        // Pelanggan diarahkan ke Invoice Xendit (baik Xendit Aivola maupun Xendit Klien)
-        _showOnlinePaymentDialog(primaryColor, invoiceUrl.toString());
+        // Pelanggan diarahkan ke halaman Pembayaran Online (Midtrans Snap) dengan auto-cek status
+        _showOnlinePaymentDialog(
+          primaryColor,
+          invoiceUrl.toString(),
+          invoiceNumber: invoiceNumber,
+          companyId: brandingProvider.selectedMerchantId!,
+        );
       } else if (_paymentMethod != "Bayar di Kasir" && response['qrisUrl'] != null && response['qrisUrl'].toString().isNotEmpty) {
         _showPaymentDialog(
           primaryColor, 
@@ -808,60 +886,24 @@ class _CartScreenState extends State<CartScreen> {
     }
   }
 
-  void _showOnlinePaymentDialog(Color primaryColor, String invoiceUrl) {
+  void _showOnlinePaymentDialog(
+    Color primaryColor,
+    String invoiceUrl, {
+    String? invoiceNumber,
+    required int companyId,
+  }) {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        backgroundColor: Color(0xFF1E293B),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
-        title: Text("Pembayaran Online", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold), textAlign: TextAlign.center),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: primaryColor.withOpacity(0.1),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(Icons.payment_rounded, color: primaryColor, size: 50),
-            ),
-            SizedBox(height: 15),
-            Text("Silakan klik tombol di bawah untuk melanjutkan pembayaran via QRIS, Virtual Account, atau E-Wallet.", textAlign: TextAlign.center, style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13)),
-            SizedBox(height: 20),
-            SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: ElevatedButton.icon(
-                onPressed: () async {
-                  final uri = Uri.parse(invoiceUrl);
-                  if (await canLaunchUrl(uri)) {
-                    await launchUrl(uri, mode: LaunchMode.externalApplication);
-                  }
-                },
-                icon: Icon(Icons.open_in_new_rounded, color: Colors.white, size: 18),
-                label: Text("BAYAR SEKARANG", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: primaryColor,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  elevation: 0,
-                ),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          Center(
-            child: TextButton(
-              onPressed: () {
-                Navigator.pop(context);
-                Navigator.pop(context);
-              },
-              child: Text("SAYA SUDAH BAYAR", style: TextStyle(color: Colors.white70, fontWeight: FontWeight.bold, fontSize: 15)),
-            ),
-          ),
-        ],
+      builder: (dialogContext) => _OnlinePaymentStatusDialog(
+        primaryColor: primaryColor,
+        invoiceUrl: invoiceUrl,
+        invoiceNumber: invoiceNumber,
+        companyId: companyId,
+        onFinished: () {
+          Navigator.pop(dialogContext);
+          if (mounted) Navigator.pop(context);
+        },
       ),
     );
   }
@@ -968,15 +1010,96 @@ class _CartScreenState extends State<CartScreen> {
         )
       : null;
     
-    if (_deliveryMethod == "Dine-in") {
+    final bool isPreOrder =
+        (!brandingProvider.allowOnlineOrder && brandingProvider.allowPreOrder) ||
+        _orderType == "Pre-Order";
+
+    // MODE 1: Payment Gateway Aktif (Midtrans / Xendit) — standar F&B modern
+    if (brandingProvider.xenditEnabled) {
+      final List<Widget> items = [];
+
+      items.add(_buildPaymentItem(
+        _onlineGatewayLabel,
+        Icons.qr_code_2_rounded,
+        primaryColor,
+        title: "Pembayaran Online",
+        badge: "Otomatis",
+        subtitle: "QRIS, GoPay, ShopeePay, OVO, DANA, VA Bank",
+        expandedChild: Column(
+          children: [
+            SizedBox(height: 12),
+            Container(
+              padding: EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: primaryColor.withOpacity(0.08),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: primaryColor.withOpacity(0.2)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.verified_rounded, color: primaryColor, size: 22),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      "Halaman pembayaran QRIS, E-Wallet, & Virtual Account akan terbuka otomatis saat Anda menekan tombol BAYAR SEKARANG.",
+                      style: TextStyle(color: Colors.white70, fontSize: 12, height: 1.4),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ));
+
+      // Bayar di Kasir hanya ditampilkan untuk Dine-in (Pesanan Langsung) jika diaktifkan merchant
+      if (_deliveryMethod == "Dine-in" && !isPreOrder && brandingProvider.allowCashPayment) {
+        items.add(SizedBox(height: 10));
+        items.add(_buildPaymentItem(
+          _cashLabel,
+          Icons.payments_outlined,
+          primaryColor,
+          title: _cashLabel,
+          subtitle: "Bayar langsung di kasir outlet • Tanpa biaya layanan",
+        ));
+      }
+
+      if (isPreOrder || _deliveryMethod != "Dine-in") {
+        items.add(SizedBox(height: 10));
+        items.add(Container(
+          padding: EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: primaryColor.withOpacity(0.05),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.lock_outline, size: 14, color: primaryColor.withOpacity(0.7)),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  "Pembayaran online aman & terverifikasi otomatis sebelum pesanan diproses.",
+                  style: TextStyle(color: primaryColor.withOpacity(0.85), fontSize: 11),
+                ),
+              ),
+            ],
+          ),
+        ));
+      }
+
+      return Column(children: items);
+    }
+
+    // MODE 2: QRIS Statis / Manual (tanpa Payment Gateway)
+    if (_deliveryMethod == "Dine-in" && !isPreOrder) {
       final List<Widget> items = [];
       if (brandingProvider.allowCashPayment) {
-        items.add(_buildPaymentItem("Bayar di Kasir", Icons.payments_outlined, primaryColor));
+        items.add(_buildPaymentItem(_cashLabel, Icons.payments_outlined, primaryColor));
         items.add(SizedBox(height: 10));
       }
       if (brandingProvider.allowBankTransfer) {
         items.add(_buildPaymentItem(
-          "Transfer Bank",
+          _manualBankLabel,
           Icons.account_balance_outlined,
           primaryColor,
           expandedChild: bankAccountChild,
@@ -985,34 +1108,13 @@ class _CartScreenState extends State<CartScreen> {
       }
       if (brandingProvider.allowQrisPayment) {
         items.add(_buildPaymentItem(
-          "QRIS", 
-          Icons.qr_code_scanner_rounded, 
+          _manualQrisLabel,
+          Icons.qr_code_scanner_rounded,
           primaryColor,
           expandedChild: Column(
             children: [
               SizedBox(height: 15),
-              if (brandingProvider.xenditEnabled) ...[
-                Container(
-                  padding: EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: primaryColor.withOpacity(0.08),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: primaryColor.withOpacity(0.2)),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.bolt_rounded, color: primaryColor, size: 24),
-                      SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          "QRIS dinamis otomatis akan muncul saat Anda menekan tombol BAYAR SEKARANG.",
-                          style: TextStyle(color: Colors.white70, fontSize: 12),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ] else if (qrisUrl != null) ...[
+              if (qrisUrl != null) ...[
                 if ((paymentInstructions ?? '').isNotEmpty)
                   Text(paymentInstructions!, textAlign: TextAlign.center, style: TextStyle(color: Colors.white70, fontSize: 12)),
                 SizedBox(height: 15),
@@ -1035,35 +1137,14 @@ class _CartScreenState extends State<CartScreen> {
       final List<Widget> items = [];
       if (brandingProvider.allowQrisPayment || brandingProvider.allowBankTransfer) {
         items.add(_buildPaymentItem(
-          brandingProvider.xenditEnabled ? "Online Payment (QRIS / VA / E-Wallet)" : "QRIS / Transfer (Online Payment)", 
-          Icons.language_rounded, 
+          _manualOnlineLabel,
+          Icons.language_rounded,
           primaryColor,
           expandedChild: Column(
             children: [
               if (brandingProvider.allowQrisPayment) ...[
                 SizedBox(height: 15),
-                if (brandingProvider.xenditEnabled) ...[
-                  Container(
-                    padding: EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: primaryColor.withOpacity(0.08),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: primaryColor.withOpacity(0.2)),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.verified_rounded, color: primaryColor, size: 24),
-                        SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            "Pembayaran otomatis terverifikasi via QRIS, Virtual Account, & E-Wallet. Invoice akan otomatis terbuka setelah Anda klik tombol Bayar.",
-                            style: TextStyle(color: Colors.white70, fontSize: 12),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ] else if (qrisUrl != null) ...[
+                if (qrisUrl != null) ...[
                   if ((paymentInstructions ?? '').isNotEmpty)
                     Text(paymentInstructions!, textAlign: TextAlign.center, style: TextStyle(color: Colors.white70, fontSize: 12)),
                   SizedBox(height: 10),
@@ -1087,9 +1168,9 @@ class _CartScreenState extends State<CartScreen> {
           ),
         ));
       }
-      if (brandingProvider.allowCashPayment) {
+      if (!isPreOrder && brandingProvider.allowCashPayment) {
         if (items.isNotEmpty) items.add(SizedBox(height: 10));
-        items.add(_buildPaymentItem("Bayar di Kasir", Icons.payments_outlined, primaryColor));
+        items.add(_buildPaymentItem(_cashLabel, Icons.payments_outlined, primaryColor));
       }
       items.add(SizedBox(height: 10));
       items.add(Container(
@@ -1104,7 +1185,7 @@ class _CartScreenState extends State<CartScreen> {
             SizedBox(width: 8),
             Expanded(
               child: Text(
-                "Pembayaran online aman & terverifikasi otomatis.",
+                "Pembayaran online aman & mudah diverifikasi.",
                 style: TextStyle(color: primaryColor.withOpacity(0.8), fontSize: 10),
               ),
             )
@@ -1115,10 +1196,21 @@ class _CartScreenState extends State<CartScreen> {
     }
   }
 
-  Widget _buildPaymentItem(String label, IconData icon, Color primaryColor, {Widget? expandedChild}) {
-    bool isSelected = _paymentMethod == label;
+  Widget _buildPaymentItem(
+    String value,
+    IconData icon,
+    Color primaryColor, {
+    String? title,
+    String? subtitle,
+    String? badge,
+    Widget? expandedChild,
+  }) {
+    bool isSelected = _paymentMethod == value;
     return GestureDetector(
-      onTap: () => setState(() => _paymentMethod = label),
+      onTap: () => setState(() {
+        _paymentMethod = value;
+        _hasUserSelectedPayment = true;
+      }),
       child: AnimatedContainer(
         duration: Duration(milliseconds: 300),
         padding: EdgeInsets.all(15),
@@ -1132,9 +1224,57 @@ class _CartScreenState extends State<CartScreen> {
             Row(
               children: [
                 Icon(icon, color: isSelected ? primaryColor : Color(0xFF94A3B8)),
-                SizedBox(width: 15),
-                Text(label, style: TextStyle(color: isSelected ? Colors.white : Color(0xFF94A3B8), fontWeight: isSelected ? FontWeight.bold : FontWeight.normal)),
-                Spacer(),
+                SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              title ?? value,
+                              style: TextStyle(
+                                color: isSelected ? Colors.white : Color(0xFF94A3B8),
+                                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                              ),
+                            ),
+                          ),
+                          if (badge != null) ...[
+                            SizedBox(width: 8),
+                            Container(
+                              padding: EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: primaryColor.withOpacity(0.18),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(color: primaryColor.withOpacity(0.35)),
+                              ),
+                              child: Text(
+                                badge,
+                                style: TextStyle(
+                                  color: primaryColor,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (subtitle != null) ...[
+                        SizedBox(height: 3),
+                        Text(
+                          subtitle,
+                          style: TextStyle(
+                            color: isSelected ? Colors.white70 : Color(0xFF94A3B8),
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                SizedBox(width: 8),
                 if (isSelected) Icon(Icons.check_circle, color: primaryColor, size: 20),
               ],
             ),
@@ -1142,6 +1282,327 @@ class _CartScreenState extends State<CartScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _OnlinePaymentStatusDialog extends StatefulWidget {
+  final Color primaryColor;
+  final String invoiceUrl;
+  final String? invoiceNumber;
+  final int companyId;
+  final VoidCallback onFinished;
+
+  const _OnlinePaymentStatusDialog({
+    required this.primaryColor,
+    required this.invoiceUrl,
+    required this.invoiceNumber,
+    required this.companyId,
+    required this.onFinished,
+  });
+
+  @override
+  State<_OnlinePaymentStatusDialog> createState() => _OnlinePaymentStatusDialogState();
+}
+
+class _OnlinePaymentStatusDialogState extends State<_OnlinePaymentStatusDialog> {
+  Timer? _pollTimer;
+  bool _isChecking = false;
+  bool _isPaid = false;
+  bool _isCancelled = false;
+  String? _statusMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.invoiceNumber != null && widget.invoiceNumber!.isNotEmpty) {
+      _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+        _checkStatus(isManual: false);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _openPaymentLink() async {
+    final uri = Uri.parse(widget.invoiceUrl);
+    bool launched = false;
+    try {
+      launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      launched = false;
+    }
+    if (!launched) {
+      try {
+        launched = await launchUrl(uri, mode: LaunchMode.platformDefault);
+      } catch (_) {
+        launched = false;
+      }
+    }
+    if (!launched && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Tidak dapat membuka halaman pembayaran. Pastikan browser tersedia di perangkat Anda."),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    }
+  }
+
+  Future<void> _checkStatus({required bool isManual}) async {
+    if (_isChecking || _isPaid || _isCancelled) return;
+    if (widget.invoiceNumber == null || widget.invoiceNumber!.isEmpty) return;
+
+    if (isManual) {
+      setState(() {
+        _isChecking = true;
+        _statusMessage = null;
+      });
+    } else {
+      _isChecking = true;
+    }
+
+    final res = await ApiService.checkOnlinePaymentStatus(
+      invoiceNumber: widget.invoiceNumber!,
+      companyId: widget.companyId,
+    );
+
+    if (!mounted) return;
+
+    final paid = res['paid'] == true;
+    final cancelled = res['cancelled'] == true;
+
+    if (paid) {
+      _pollTimer?.cancel();
+      setState(() {
+        _isChecking = false;
+        _isPaid = true;
+        _statusMessage = null;
+      });
+    } else if (cancelled) {
+      _pollTimer?.cancel();
+      setState(() {
+        _isChecking = false;
+        _isCancelled = true;
+        _statusMessage = null;
+      });
+    } else {
+      setState(() {
+        _isChecking = false;
+        if (isManual) {
+          _statusMessage = "Pembayaran belum terdeteksi. Silakan selesaikan pembayaran di halaman Midtrans terlebih dahulu.";
+        }
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isPaid) {
+      return AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
+        title: Column(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.greenAccent.withOpacity(0.12),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.check_circle_rounded, color: Colors.greenAccent, size: 54),
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              "Pembayaran Berhasil!",
+              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+        content: const Text(
+          "Pembayaran Anda telah terverifikasi otomatis oleh Midtrans. Pesanan sedang diproses oleh outlet.",
+          textAlign: TextAlign.center,
+          style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13, height: 1.45),
+        ),
+        actions: [
+          SizedBox(
+            width: double.infinity,
+            height: 46,
+            child: ElevatedButton(
+              onPressed: widget.onFinished,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.green,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                elevation: 0,
+              ),
+              child: const Text("SELESAI", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (_isCancelled) {
+      return AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
+        title: Column(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.redAccent.withOpacity(0.12),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.cancel_rounded, color: Colors.redAccent, size: 54),
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              "Pembayaran Dibatalkan",
+              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+        content: const Text(
+          "Transaksi pembayaran kedaluwarsa atau dibatalkan. Silakan buat pesanan baru jika ingin melanjutkan.",
+          textAlign: TextAlign.center,
+          style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13, height: 1.45),
+        ),
+        actions: [
+          SizedBox(
+            width: double.infinity,
+            height: 46,
+            child: ElevatedButton(
+              onPressed: widget.onFinished,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.redAccent,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                elevation: 0,
+              ),
+              child: const Text("TUTUP", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return AlertDialog(
+      backgroundColor: const Color(0xFF1E293B),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
+      title: const Text(
+        "Pembayaran Online",
+        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        textAlign: TextAlign.center,
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: widget.primaryColor.withOpacity(0.1),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(Icons.payment_rounded, color: widget.primaryColor, size: 48),
+          ),
+          const SizedBox(height: 14),
+          const Text(
+            "Selesaikan pembayaran via QRIS, Virtual Account, atau E-Wallet. Status pesanan akan otomatis lunas setelah pembayaran diterima.",
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13, height: 1.4),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              SizedBox(
+                width: 12,
+                height: 12,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: widget.primaryColor.withOpacity(0.8),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                "Menunggu konfirmasi otomatis Midtrans...",
+                style: TextStyle(color: widget.primaryColor.withOpacity(0.9), fontSize: 11.5, fontWeight: FontWeight.w500),
+              ),
+            ],
+          ),
+          if (_statusMessage != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.amber.withOpacity(0.1),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.amber.withOpacity(0.35)),
+              ),
+              child: Text(
+                _statusMessage!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.amberAccent, fontSize: 11.5, height: 1.35),
+              ),
+            ),
+          ],
+          const SizedBox(height: 18),
+          SizedBox(
+            width: double.infinity,
+            height: 46,
+            child: ElevatedButton.icon(
+              onPressed: _openPaymentLink,
+              icon: const Icon(Icons.open_in_new_rounded, color: Colors.white, size: 18),
+              label: const Text("BAYAR SEKARANG", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: widget.primaryColor,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                elevation: 0,
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            height: 44,
+            child: OutlinedButton.icon(
+              onPressed: _isChecking ? null : () => _checkStatus(isManual: true),
+              icon: _isChecking
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white70),
+                    )
+                  : const Icon(Icons.refresh_rounded, color: Colors.white, size: 18),
+              label: Text(
+                _isChecking ? "MEMERIKSA..." : "CEK STATUS PEMBAYARAN",
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+              ),
+              style: OutlinedButton.styleFrom(
+                side: BorderSide(color: Colors.white.withOpacity(0.25)),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        Center(
+          child: TextButton(
+            onPressed: widget.onFinished,
+            child: const Text(
+              "Tutup / Bayar Nanti",
+              style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

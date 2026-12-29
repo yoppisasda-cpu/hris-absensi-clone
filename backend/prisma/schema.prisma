@@ -37,6 +37,15 @@ model Company {
   logoUrl                 String?
   qrisUrl                 String?
   paymentInstructions     String?                   @db.Text
+  paymentGateway          String?                   @default("MIDTRANS") // "MIDTRANS" | "XENDIT" | "STATIC"
+  midtransAccountMode     String?                   @default("AIVOLA") // "AIVOLA" (akun pusat Aivola) | "CUSTOM" (akun klien enterprise)
+  midtransMode            String?                   @default("SANDBOX") // "SANDBOX" | "PRODUCTION" (untuk CUSTOM)
+  midtransServerKey       String?                   // Midtrans Server Key (jika CUSTOM)
+  midtransClientKey       String?                   // Midtrans Client Key (jika CUSTOM)
+  platformFeeEnabled      Boolean                   @default(true) // Biaya layanan aplikasi Aivola
+  platformFeeType         String                    @default("FLAT") // "FLAT" | "PERCENTAGE"
+  platformFeeValue        Float                     @default(1000) // Default Rp 1.000 per transaksi online
+  platformFeeMax          Float?                    // Batas maksimal jika PERCENTAGE
   xenditMode              String?                   @default("AIVOLA") // "AIVOLA" (default platform) or "CUSTOM" (client's own Xendit)
   xenditSecretKey         String?                   // Client's Xendit Secret Key (if CUSTOM)
   xenditWebhookToken      String?                   // Client's Xendit Webhook Verification Token (if CUSTOM)
@@ -960,6 +969,7 @@ model Sale {
   paymentReference      String?
   deliveryMethod        String?      @default("Dine-in")
   serviceFee            Float        @default(0)
+  platformFee           Float        @default(0)
   markupPercentage      Float        @default(0)
   totalCommission       Float        @default(0)
   taxRate               Float        @default(0)
