@@ -282,11 +282,51 @@ export default function KitchenDisplay() {
                                                             <span className="text-emerald-400 font-black mr-2">{item.quantity}x</span>
                                                             {item.name}
                                                         </div>
-                                                        {item.modifiers && Object.keys(item.modifiers).length > 0 && (
-                                                            <div className="text-xs text-slate-400 mt-1 pl-6">
-                                                                {Object.entries(item.modifiers).map(([k, v]: [string, any]) => `${k}: ${v.name || v}`).join(', ')}
-                                                            </div>
-                                                        )}
+                                                        {(() => {
+                                                            let rawMods: any = item.modifiers;
+                                                            if (typeof rawMods === 'string' && rawMods.trim()) {
+                                                                try { rawMods = JSON.parse(rawMods); } catch { rawMods = null; }
+                                                            }
+                                                            const modTexts: string[] = [];
+                                                            let noteText = typeof item.notes === 'string' ? item.notes.trim() : '';
+                                                            if (Array.isArray(rawMods)) {
+                                                                rawMods.forEach((m: any) => {
+                                                                    if (!m || typeof m !== 'object') return;
+                                                                    const gName = String(m.groupName || '').trim();
+                                                                    const oName = String(m.optionName || m.name || '').trim();
+                                                                    if (!oName) return;
+                                                                    if (gName.toLowerCase() === 'catatan') {
+                                                                        if (!noteText) noteText = oName;
+                                                                    } else {
+                                                                        modTexts.push(gName ? `${gName}: ${oName}` : oName);
+                                                                    }
+                                                                });
+                                                            } else if (rawMods && typeof rawMods === 'object') {
+                                                                Object.entries(rawMods).forEach(([k, v]: [string, any]) => {
+                                                                    const valName = typeof v === 'object' && v !== null ? String(v.optionName || v.name || '').trim() : String(v || '').trim();
+                                                                    if (!valName) return;
+                                                                    if (k.trim().toLowerCase() === 'catatan') {
+                                                                        if (!noteText) noteText = valName;
+                                                                    } else {
+                                                                        modTexts.push(/^\d+$/.test(k) ? valName : `${k}: ${valName}`);
+                                                                    }
+                                                                });
+                                                            }
+                                                            return (
+                                                                <>
+                                                                    {modTexts.length > 0 && (
+                                                                        <div className="text-xs text-slate-400 mt-1 pl-6">
+                                                                            {modTexts.join(', ')}
+                                                                        </div>
+                                                                    )}
+                                                                    {noteText && (
+                                                                        <div className="text-xs text-amber-300 font-semibold mt-1 pl-6">
+                                                                            📝 Ket: {noteText}
+                                                                        </div>
+                                                                    )}
+                                                                </>
+                                                            );
+                                                        })()}
                                                     </div>
                                                 </li>
                                             ))}

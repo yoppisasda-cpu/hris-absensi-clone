@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
@@ -26,6 +27,66 @@ class _PosOrderHistoryScreenState extends State<PosOrderHistoryScreen> {
   void initState() {
     super.initState();
     _fetchOrders();
+  }
+
+  List<String> _extractModifierLabels(dynamic rawModifiers) {
+    dynamic mods = rawModifiers;
+    if (mods is String && mods.trim().isNotEmpty) {
+      try {
+        mods = jsonDecode(mods);
+      } catch (_) {
+        return [];
+      }
+    }
+    final List<String> labels = [];
+    if (mods is List) {
+      for (final m in mods) {
+        if (m is Map) {
+          if ((m['groupName'] ?? m['key'] ?? '').toString().trim().toLowerCase() == 'catatan') continue;
+          final name = (m['optionName'] ?? m['name'] ?? '').toString().trim();
+          if (name.isNotEmpty) labels.add(name);
+        }
+      }
+    } else if (mods is Map) {
+      mods.forEach((k, v) {
+        final key = k.toString().trim();
+        if (key.toLowerCase() == 'catatan') return;
+        final name = v is Map ? (v['optionName'] ?? v['name'] ?? '').toString().trim() : (v ?? '').toString().trim();
+        if (name.isNotEmpty) {
+          labels.add(RegExp(r'^\d+$').hasMatch(key) ? name : '$key: $name');
+        }
+      });
+    }
+    return labels;
+  }
+
+  String _extractItemNote(dynamic item) {
+    if (item is! Map) return '';
+    final direct = (item['notes'] ?? '').toString().trim();
+    if (direct.isNotEmpty) return direct;
+    dynamic mods = item['modifiers'];
+    if (mods is String && mods.trim().isNotEmpty) {
+      try {
+        mods = jsonDecode(mods);
+      } catch (_) {
+        return '';
+      }
+    }
+    if (mods is Map) {
+      for (final entry in mods.entries) {
+        if (entry.key.toString().trim().toLowerCase() == 'catatan') {
+          final val = entry.value;
+          return val is Map ? (val['optionName'] ?? val['name'] ?? '').toString().trim() : (val ?? '').toString().trim();
+        }
+      }
+    } else if (mods is List) {
+      for (final m in mods) {
+        if (m is Map && (m['groupName'] ?? m['key'] ?? '').toString().trim().toLowerCase() == 'catatan') {
+          return (m['optionName'] ?? m['name'] ?? '').toString().trim();
+        }
+      }
+    }
+    return '';
   }
 
   Future<void> _fetchOrders() async {
@@ -333,6 +394,8 @@ class _PosOrderHistoryScreenState extends State<PosOrderHistoryScreen> {
                   itemCount: (detail['items'] as List).length,
                   itemBuilder: (context, index) {
                     final item = detail['items'][index];
+                    final modLabels = _extractModifierLabels(item['modifiers']);
+                    final itemNote = _extractItemNote(item);
                     return ListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text(item['product_name'] ?? 'Produk', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -340,11 +403,15 @@ class _PosOrderHistoryScreenState extends State<PosOrderHistoryScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text('${item['quantity']} x Rp ${item['price']}'),
-                          if (item['modifiers'] != null && (item['modifiers'] as List).isNotEmpty)
-                            ...((item['modifiers'] as List)).map((mod) => Text(
-                              ' - ${mod['optionName'] ?? mod['name']}',
-                              style: TextStyle(fontSize: 12, color: Colors.blueGrey[600], fontStyle: FontStyle.italic),
-                            )).toList(),
+                          ...modLabels.map((label) => Text(
+                            ' - $label',
+                            style: TextStyle(fontSize: 12, color: Colors.blueGrey[600], fontStyle: FontStyle.italic),
+                          )),
+                          if (itemNote.isNotEmpty)
+                            Text(
+                              ' Ket: $itemNote',
+                              style: TextStyle(fontSize: 12, color: Colors.amber[900], fontWeight: FontWeight.w600),
+                            ),
                         ],
                       ),
                       trailing: Text('Rp ${item['total']}', style: TextStyle(fontWeight: FontWeight.bold)),

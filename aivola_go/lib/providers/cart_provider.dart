@@ -4,18 +4,26 @@ import '../models/product.dart';
 import '../models/voucher.dart';
 
 class CartItem {
+  final String cartKey;
   final Product product;
   int quantity;
+  String notes;
 
-  CartItem({required this.product, this.quantity = 1});
+  CartItem({
+    required this.cartKey,
+    required this.product,
+    this.quantity = 1,
+    this.notes = '',
+  });
 }
 
 class CartProvider with ChangeNotifier {
-  final Map<int, CartItem> _items = {};
+  final Map<String, CartItem> _items = {};
   Voucher? _selectedVoucher;
   bool _isUsingPoints = false;
   int _availablePoints = 0;
   String? tableNumber;
+  int _keySeq = 0;
 
   CartProvider() {
     _loadPoints();
@@ -27,7 +35,7 @@ class CartProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  Map<int, CartItem> get items => _items;
+  Map<String, CartItem> get items => _items;
   Voucher? get selectedVoucher => _selectedVoucher;
   bool get isUsingPoints => _isUsingPoints;
   int get availablePoints => _availablePoints;
@@ -75,28 +83,68 @@ class CartProvider with ChangeNotifier {
     return total < 0 ? 0 : total;
   }
 
-  void addItem(Product product) {
-    if (_items.containsKey(product.id)) {
-      _items[product.id]!.quantity += 1;
-    } else {
-      _items[product.id] = CartItem(product: product);
+  void addItem(Product product, {int quantity = 1, String notes = ''}) {
+    final trimmedNote = notes.trim();
+    // Merge only with an existing line of the same product AND identical note
+    String? existingKey;
+    for (final entry in _items.entries) {
+      if (entry.value.product.id == product.id && entry.value.notes.trim() == trimmedNote) {
+        existingKey = entry.key;
+        break;
+      }
     }
+
+    if (existingKey != null) {
+      _items[existingKey]!.quantity += quantity;
+    } else {
+      _keySeq++;
+      final key = '${product.id}_$_keySeq';
+      _items[key] = CartItem(
+        cartKey: key,
+        product: product,
+        quantity: quantity,
+        notes: trimmedNote,
+      );
+    }
+    notifyListeners();
+  }
+
+  void incrementByKey(String cartKey) {
+    if (!_items.containsKey(cartKey)) return;
+    _items[cartKey]!.quantity += 1;
+    notifyListeners();
+  }
+
+  void decrementByKey(String cartKey) {
+    if (!_items.containsKey(cartKey)) return;
+    if (_items[cartKey]!.quantity > 1) {
+      _items[cartKey]!.quantity -= 1;
+    } else {
+      _items.remove(cartKey);
+    }
+    notifyListeners();
+  }
+
+  void updateItemNote(String cartKey, String notes) {
+    if (!_items.containsKey(cartKey)) return;
+    _items[cartKey]!.notes = notes.trim();
     notifyListeners();
   }
 
   void removeItem(int productId) {
-    _items.remove(productId);
+    _items.removeWhere((_, item) => item.product.id == productId);
     notifyListeners();
   }
 
   void decrementItem(int productId) {
-    if (!_items.containsKey(productId)) return;
-    if (_items[productId]!.quantity > 1) {
-      _items[productId]!.quantity -= 1;
-    } else {
-      _items.remove(productId);
+    String? targetKey;
+    for (final entry in _items.entries) {
+      if (entry.value.product.id == productId) {
+        targetKey = entry.key;
+      }
     }
-    notifyListeners();
+    if (targetKey == null) return;
+    decrementByKey(targetKey);
   }
 
   void selectVoucher(Voucher? voucher) {

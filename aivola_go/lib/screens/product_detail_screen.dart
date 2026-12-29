@@ -30,7 +30,14 @@ class ProductDetailScreen extends StatefulWidget {
 
 class _ProductDetailScreenState extends State<ProductDetailScreen> {
   final Map<int, CustomizationOption> _selectedOptions = {};
+  final TextEditingController _itemNoteController = TextEditingController();
   int _quantity = 1;
+
+  @override
+  void dispose() {
+    _itemNoteController.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -145,7 +152,39 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                   if (widget.product.customizations.isNotEmpty)
                     ...widget.product.customizations.map((group) => _buildCustomizationGroup(group, primaryColor)),
 
-                  SizedBox(height: 120),
+                  // Optional Per-Item Note
+                  Text(
+                    "Catatan Menu (Opsional)",
+                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
+                  SizedBox(height: 10),
+                  TextField(
+                    controller: _itemNoteController,
+                    maxLength: 120,
+                    style: TextStyle(color: Colors.white, fontSize: 14),
+                    decoration: InputDecoration(
+                      hintText: "Contoh: tidak pedas, es sedikit, kuah pisah...",
+                      hintStyle: TextStyle(color: Colors.white38, fontSize: 13),
+                      filled: true,
+                      fillColor: Colors.white.withOpacity(0.05),
+                      counterStyle: TextStyle(color: Colors.white38, fontSize: 11),
+                      prefixIcon: Icon(Icons.edit_note_rounded, color: primaryColor, size: 20),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide(color: Colors.white.withOpacity(0.1)),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide(color: Colors.white.withOpacity(0.1)),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide(color: primaryColor),
+                      ),
+                    ),
+                  ),
+
+                  SizedBox(height: 140),
                 ],
               ),
             ),
@@ -258,8 +297,11 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
             height: 55,
             child: ElevatedButton(
               onPressed: () {
-                // In a real app, we'd add items with customizations to cart
-                cartProvider.addItem(widget.product); 
+                cartProvider.addItem(
+                  widget.product,
+                  quantity: _quantity,
+                  notes: _itemNoteController.text.trim(),
+                );
                 Navigator.pop(context);
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(content: Text("${widget.product.name} berhasil ditambah!"), backgroundColor: primaryColor),

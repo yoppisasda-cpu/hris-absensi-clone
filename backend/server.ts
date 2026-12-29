@@ -22114,7 +22114,28 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
         const quantity = parseFloat(item.quantity);
         const price = parseFloat(item.price);
         const total = quantity * price;
-        const modifiersStr = item.modifiers ? JSON.stringify(item.modifiers) : null;
+        const trimmedItemNote = typeof item.notes === 'string' ? item.notes.trim() : '';
+        let finalItemModifiers: any = item.modifiers ?? null;
+        if (trimmedItemNote) {
+          if (Array.isArray(finalItemModifiers)) {
+            const hasNote = finalItemModifiers.some((m: any) =>
+              String(m?.groupName || m?.key || '').toLowerCase() === 'catatan'
+            );
+            if (!hasNote) {
+              finalItemModifiers = [
+                ...finalItemModifiers,
+                { groupName: 'Catatan', optionName: trimmedItemNote, name: trimmedItemNote, price: 0 }
+              ];
+            }
+          } else if (finalItemModifiers && typeof finalItemModifiers === 'object') {
+            if (!finalItemModifiers.Catatan) {
+              finalItemModifiers = { ...finalItemModifiers, Catatan: { name: trimmedItemNote } };
+            }
+          } else {
+            finalItemModifiers = { Catatan: { name: trimmedItemNote } };
+          }
+        }
+        const modifiersStr = finalItemModifiers ? JSON.stringify(finalItemModifiers) : null;
 
         // Insert Sale Item
         await tx.$executeRawUnsafe(`
@@ -26706,7 +26727,7 @@ app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Respon
           const finalModifiers: any = {};
           if (item.modifiers) {
             Object.entries(item.modifiers).forEach(([key, val]: [string, any]) => {
-              const finalVal = { ...val };
+              const finalVal = val && typeof val === 'object' ? { ...val } : { name: String(val ?? '') };
               const optId = val ? (val.optionId ?? val.id) : null;
               if (optId && optionMap[optId]) {
                 const opt = optionMap[optId];
@@ -26717,6 +26738,10 @@ app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Respon
               }
               finalModifiers[key] = finalVal;
             });
+          }
+          const trimmedItemNote = typeof item.notes === 'string' ? item.notes.trim() : '';
+          if (trimmedItemNote && !finalModifiers.Catatan) {
+            finalModifiers.Catatan = { name: trimmedItemNote };
           }
           const hasModifiers = Object.keys(finalModifiers).length > 0;
 

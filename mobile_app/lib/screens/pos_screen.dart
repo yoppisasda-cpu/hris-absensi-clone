@@ -273,12 +273,196 @@ class _POSScreenState extends State<POSScreen> {
     }
 
     double modPrice = 0;
-    if (item['modifiers'] != null) {
+    if (item['modifiers'] is List) {
       for (var m in (item['modifiers'] as List)) {
-        modPrice += (m['price'] as num).toDouble();
+        if (m is Map && m['price'] != null) {
+          modPrice += (m['price'] as num).toDouble();
+        }
       }
+    } else if (item['modifiers'] is Map) {
+      (item['modifiers'] as Map).forEach((_, m) {
+        if (m is Map && m['price'] != null) {
+          modPrice += (m['price'] as num).toDouble();
+        }
+      });
     }
     return basePrice + modPrice;
+  }
+
+  List<String> _extractDisplayModifiers(dynamic rawModifiers) {
+    dynamic mods = rawModifiers;
+    if (mods is String && mods.trim().isNotEmpty) {
+      try {
+        mods = jsonDecode(mods);
+      } catch (_) {
+        return [];
+      }
+    }
+    final List<String> labels = [];
+    if (mods is List) {
+      for (final m in mods) {
+        if (m is Map) {
+          final group = (m['groupName'] ?? m['key'] ?? '').toString().trim();
+          if (group.toLowerCase() == 'catatan') continue;
+          final name = (m['optionName'] ?? m['name'] ?? '').toString().trim();
+          if (name.isNotEmpty) labels.add(name);
+        }
+      }
+    } else if (mods is Map) {
+      mods.forEach((k, v) {
+        final key = k.toString().trim();
+        if (key.toLowerCase() == 'catatan') return;
+        final name = v is Map ? (v['optionName'] ?? v['name'] ?? '').toString().trim() : (v ?? '').toString().trim();
+        if (name.isNotEmpty) {
+          labels.add(RegExp(r'^\d+$').hasMatch(key) ? name : '$key: $name');
+        }
+      });
+    }
+    return labels;
+  }
+
+  String _extractDisplayNote(dynamic item) {
+    if (item is! Map) return '';
+    final direct = (item['notes'] ?? '').toString().trim();
+    if (direct.isNotEmpty) return direct;
+    dynamic mods = item['modifiers'];
+    if (mods is String && mods.trim().isNotEmpty) {
+      try {
+        mods = jsonDecode(mods);
+      } catch (_) {
+        return '';
+      }
+    }
+    if (mods is Map) {
+      for (final entry in mods.entries) {
+        if (entry.key.toString().trim().toLowerCase() == 'catatan') {
+          final val = entry.value;
+          return val is Map ? (val['optionName'] ?? val['name'] ?? '').toString().trim() : (val ?? '').toString().trim();
+        }
+      }
+    } else if (mods is List) {
+      for (final m in mods) {
+        if (m is Map && (m['groupName'] ?? m['key'] ?? '').toString().trim().toLowerCase() == 'catatan') {
+          return (m['optionName'] ?? m['name'] ?? '').toString().trim();
+        }
+      }
+    }
+    return '';
+  }
+
+  Map<String, dynamic> _normalizePendingCartItem(dynamic raw) {
+    final map = Map<String, dynamic>.from(raw as Map);
+    final extractedNote = _extractDisplayNote(map);
+    List<Map<String, dynamic>>? normalizedMods;
+    final rawMods = map['modifiers'];
+    if (rawMods is List) {
+      final list = rawMods
+          .whereType<Map>()
+          .where((m) => (m['groupName'] ?? m['key'] ?? '').toString().trim().toLowerCase() != 'catatan')
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+      if (list.isNotEmpty) normalizedMods = list;
+    } else if (rawMods is Map) {
+      final list = <Map<String, dynamic>>[];
+      rawMods.forEach((k, v) {
+        final keyStr = k.toString().trim();
+        if (keyStr.toLowerCase() == 'catatan') return;
+        if (v is Map) {
+          final entry = Map<String, dynamic>.from(v);
+          entry['groupName'] = entry['groupName'] ?? keyStr;
+          entry['optionName'] = entry['optionName'] ?? entry['name'] ?? '';
+          entry['price'] = entry['price'] ?? 0;
+          list.add(entry);
+        } else if (v != null && v.toString().trim().isNotEmpty) {
+          list.add({'groupName': keyStr, 'optionName': v.toString().trim(), 'name': v.toString().trim(), 'price': 0});
+        }
+      });
+      if (list.isNotEmpty) normalizedMods = list;
+    }
+    final dynamic prodId = map['productId'] ?? map['id'];
+    final int qty = ((map['quantity'] ?? map['qty'] ?? 1) as num).toInt();
+    return {
+      ...map,
+      'productId': prodId,
+      'quantity': qty,
+      'modifiers': normalizedMods,
+      'notes': extractedNote,
+    };
+  }
+
+  void _showItemNoteDialog(int index, StateSetter setPanelState) {
+    if (index < 0 || index >= _cart.length) return;
+    final item = _cart[index];
+    final controller = TextEditingController(text: (item['notes'] ?? '').toString());
+    showDialog(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Catatan Produk', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.blue[900])),
+            SizedBox(height: 2),
+            Text(
+              item['name']?.toString() ?? '',
+              style: TextStyle(fontSize: 12, color: Colors.blueGrey[600], fontWeight: FontWeight.w500),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 120,
+          textInputAction: TextInputAction.done,
+          decoration: InputDecoration(
+            hintText: 'Contoh: tidak pedas, es sedikit, bungkus pisah...',
+            hintStyle: TextStyle(fontSize: 13, color: Colors.grey[400]),
+            filled: true,
+            fillColor: Colors.grey[50],
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          ),
+          onSubmitted: (val) {
+            final trimmed = val.trim();
+            setPanelState(() => _cart[index]['notes'] = trimmed);
+            setState(() => _cart[index]['notes'] = trimmed);
+            Navigator.pop(dialogCtx);
+          },
+        ),
+        actions: [
+          if ((item['notes'] ?? '').toString().trim().isNotEmpty)
+            TextButton(
+              onPressed: () {
+                setPanelState(() => _cart[index]['notes'] = '');
+                setState(() => _cart[index]['notes'] = '');
+                Navigator.pop(dialogCtx);
+              },
+              child: Text('Hapus', style: TextStyle(color: Colors.red)),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx),
+            child: Text('Batal', style: TextStyle(color: Colors.grey[700])),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.blue[800],
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onPressed: () {
+              final trimmed = controller.text.trim();
+              setPanelState(() => _cart[index]['notes'] = trimmed);
+              setState(() => _cart[index]['notes'] = trimmed);
+              Navigator.pop(dialogCtx);
+            },
+            child: Text('Simpan'),
+          ),
+        ],
+      ),
+    );
   }
 
   double get _subtotalAmount {
@@ -313,7 +497,7 @@ class _POSScreenState extends State<POSScreen> {
     return total + _taxAmount;
   }
 
-  void _addToCart(dynamic product, {List<Map<String, dynamic>>? modifiers}) {
+  void _addToCart(dynamic product, {List<Map<String, dynamic>>? modifiers, String? notes}) {
     bool trackStock = product['trackStock'] == true;
     bool isAutoDeduct = product['isAutoDeduct'] == true;
     
@@ -326,22 +510,31 @@ class _POSScreenState extends State<POSScreen> {
 
     setState(() {
       final String modifiersJson = modifiers != null ? jsonEncode(modifiers) : '[]';
+      final String trimmedNote = (notes ?? '').trim();
       
       final index = _cart.indexWhere((item) {
         final itemModifiersJson = item['modifiers'] != null ? jsonEncode(item['modifiers']) : '[]';
-        return item['productId'] == product['id'] && itemModifiersJson == modifiersJson;
+        final itemNote = (item['notes'] ?? '').toString().trim();
+        return item['productId'] == product['id'] &&
+            itemModifiersJson == modifiersJson &&
+            itemNote == trimmedNote;
       });
 
       final rawDisc = product['isDiscountable'];
       final bool isDisc = rawDisc != false && rawDisc != 0 && rawDisc != 'false';
+      final int maxStock = int.tryParse(product['stock']?.toString() ?? '0') ?? 0;
+      final int totalProductQtyInCart = _cart
+          .where((item) => item['productId'] == product['id'])
+          .fold<int>(0, (sum, item) => sum + ((item['quantity'] ?? 0) as num).toInt());
+
+      if (trackStock && totalProductQtyInCart >= maxStock) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Stok tidak cukup')),
+        );
+        return;
+      }
 
       if (index >= 0) {
-        if (trackStock && _cart[index]['quantity'] >= product['stock']) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Stok tidak cukup')),
-          );
-          return;
-        }
         _cart[index]['quantity']++;
       } else {
         _cart.add({
@@ -359,6 +552,7 @@ class _POSScreenState extends State<POSScreen> {
           'isAutoDeduct': product['isAutoDeduct'] == true,
           'isDiscountable': isDisc,
           'modifiers': modifiers,
+          'notes': trimmedNote,
           'fnbType': product['fnbType'] ?? 'OTHER',
           'categoryId': product['categoryId'],
         });
@@ -490,8 +684,12 @@ class _POSScreenState extends State<POSScreen> {
         } else {
           bool trackStock = _cart[index]['trackStock'] == true;
           int maxStock = int.tryParse(_cart[index]['maxStock']?.toString() ?? '0') ?? 0;
+          final dynamic targetProdId = _cart[index]['productId'];
+          final int totalProductQtyInCart = _cart
+              .where((item) => item['productId'] == targetProdId)
+              .fold<int>(0, (sum, item) => sum + ((item['quantity'] ?? 0) as num).toInt());
 
-          if (!trackStock || newQty <= maxStock) {
+          if (!trackStock || delta <= 0 || (totalProductQtyInCart + delta) <= maxStock) {
             _cart[index]['quantity'] = newQty;
             _recalculateEmployeeDiscount();
             if (_activeCustomerId != null || _voucherController.text.isNotEmpty) {
@@ -676,18 +874,18 @@ class _POSScreenState extends State<POSScreen> {
                       if (_cart.isNotEmpty) ...[
                         Divider(height: 16, color: Colors.blueGrey[100]),
                         Container(
-                          constraints: BoxConstraints(maxHeight: 140),
+                          constraints: BoxConstraints(maxHeight: 200),
                           child: ListView.builder(
                             shrinkWrap: true,
                             itemCount: _cart.length,
                             itemBuilder: (context, i) {
-                              String modsStr = "";
-                              if (_cart[i]['modifiers'] != null && (_cart[i]['modifiers'] as List).isNotEmpty) {
-                                modsStr = '\n' + (_cart[i]['modifiers'] as List).map((m) => m['optionName']).join(', ');
-                              }
+                              final modLabels = _extractDisplayModifiers(_cart[i]['modifiers']);
+                              final String modsStr = modLabels.isNotEmpty ? '\n${modLabels.join(', ')}' : '';
+                              final String itemNote = (_cart[i]['notes'] ?? '').toString().trim();
                               return Padding(
-                                padding: const EdgeInsets.only(bottom: 8.0),
+                                padding: const EdgeInsets.only(bottom: 10.0),
                                 child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Expanded(
                                       child: Column(
@@ -695,9 +893,53 @@ class _POSScreenState extends State<POSScreen> {
                                         children: [
                                           Text(_cart[i]['name'], style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12), overflow: TextOverflow.ellipsis),
                                           Text('Rp ${_getItemPrice(_cart[i]).toStringAsFixed(0)} x ${_cart[i]['quantity']}$modsStr', style: TextStyle(fontSize: 10, color: Colors.blueGrey[600])),
+                                          SizedBox(height: 4),
+                                          InkWell(
+                                            onTap: () => _showItemNoteDialog(i, setPanelState),
+                                            borderRadius: BorderRadius.circular(6),
+                                            child: itemNote.isNotEmpty
+                                                ? Container(
+                                                    padding: EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.amber[50],
+                                                      borderRadius: BorderRadius.circular(6),
+                                                      border: Border.all(color: Colors.amber[300]!),
+                                                    ),
+                                                    child: Row(
+                                                      mainAxisSize: MainAxisSize.min,
+                                                      children: [
+                                                        Icon(Icons.edit_note, size: 12, color: Colors.amber[900]),
+                                                        SizedBox(width: 3),
+                                                        Flexible(
+                                                          child: Text(
+                                                            'Ket: $itemNote',
+                                                            style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Colors.amber[900]),
+                                                            maxLines: 2,
+                                                            overflow: TextOverflow.ellipsis,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  )
+                                                : Padding(
+                                                    padding: const EdgeInsets.symmetric(vertical: 2),
+                                                    child: Row(
+                                                      mainAxisSize: MainAxisSize.min,
+                                                      children: [
+                                                        Icon(Icons.edit_note, size: 13, color: Colors.blue[700]),
+                                                        SizedBox(width: 3),
+                                                        Text(
+                                                          '+ Catatan',
+                                                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Colors.blue[700]),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                          ),
                                         ],
                                       ),
                                     ),
+                                    SizedBox(width: 6),
                                     Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
@@ -1929,6 +2171,7 @@ class _POSScreenState extends State<POSScreen> {
 
   void _showCustomizationDialog(dynamic p) {
     List<Map<String, dynamic>> selectedModifiers = [];
+    final TextEditingController itemNoteController = TextEditingController();
     
     showDialog(
       context: context,
@@ -1940,62 +2183,75 @@ class _POSScreenState extends State<POSScreen> {
               content: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
-                  children: (p['customizations'] as List).map<Widget>((pc) {
-                    final group = pc['Group'];
-                    if (group == null) return SizedBox();
-                    
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 8.0),
-                          child: Text(
-                            '${group['name']} ${group['isRequired'] == true ? "(Wajib)" : ""}',
-                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  children: [
+                    ...(p['customizations'] as List).map<Widget>((pc) {
+                      final group = pc['Group'];
+                      if (group == null) return SizedBox();
+                      
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8.0),
+                            child: Text(
+                              '${group['name']} ${group['isRequired'] == true ? "(Wajib)" : ""}',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                            ),
                           ),
-                        ),
-                        ...(group['options'] ?? []).map<Widget>((opt) {
-                          final int idx = selectedModifiers.indexWhere((m) => m['optionId'] == opt['id']);
-                          final bool isSelected = idx >= 0;
-                          
-                          return CheckboxListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(opt['name']),
-                            subtitle: (opt['price'] ?? 0) > 0 ? Text('+Rp ${opt['price']}') : null,
-                            value: isSelected,
-                            onChanged: (bool? val) {
-                              if (val == true) {
-                                int currentSelected = selectedModifiers.where((m) => m['groupId'] == group['id']).length;
-                                if (group['maxSelections'] > 1 && currentSelected >= group['maxSelections']) {
-                                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Maksimal ${group['maxSelections']} pilihan untuk ${group['name']}')));
-                                  return;
-                                }
-                              }
-                              setDialogState(() {
+                          ...(group['options'] ?? []).map<Widget>((opt) {
+                            final int idx = selectedModifiers.indexWhere((m) => m['optionId'] == opt['id']);
+                            final bool isSelected = idx >= 0;
+                            
+                            return CheckboxListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(opt['name']),
+                              subtitle: (opt['price'] ?? 0) > 0 ? Text('+Rp ${opt['price']}') : null,
+                              value: isSelected,
+                              onChanged: (bool? val) {
                                 if (val == true) {
-                                  if (group['maxSelections'] == 1) {
-                                    selectedModifiers.removeWhere((m) => m['groupId'] == group['id']);
+                                  int currentSelected = selectedModifiers.where((m) => m['groupId'] == group['id']).length;
+                                  if (group['maxSelections'] > 1 && currentSelected >= group['maxSelections']) {
+                                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Maksimal ${group['maxSelections']} pilihan untuk ${group['name']}')));
+                                    return;
                                   }
-                                  selectedModifiers.add({
-                                    'groupId': group['id'],
-                                    'groupName': group['name'],
-                                    'optionId': opt['id'],
-                                    'id': opt['id'],
-                                    'optionName': opt['name'],
-                                    'name': opt['name'],
-                                    'price': opt['price'],
-                                  });
-                                } else {
-                                  selectedModifiers.removeWhere((m) => m['optionId'] == opt['id']);
                                 }
-                              });
-                            },
-                          );
-                        }).toList(),
-                        Divider(),
-                      ],
-                    );
-                  }).toList(),
+                                setDialogState(() {
+                                  if (val == true) {
+                                    if (group['maxSelections'] == 1) {
+                                      selectedModifiers.removeWhere((m) => m['groupId'] == group['id']);
+                                    }
+                                    selectedModifiers.add({
+                                      'groupId': group['id'],
+                                      'groupName': group['name'],
+                                      'optionId': opt['id'],
+                                      'id': opt['id'],
+                                      'optionName': opt['name'],
+                                      'name': opt['name'],
+                                      'price': opt['price'],
+                                    });
+                                  } else {
+                                    selectedModifiers.removeWhere((m) => m['optionId'] == opt['id']);
+                                  }
+                                });
+                              },
+                            );
+                          }).toList(),
+                          Divider(),
+                        ],
+                      );
+                    }).toList(),
+                    SizedBox(height: 6),
+                    TextField(
+                      controller: itemNoteController,
+                      maxLength: 120,
+                      decoration: InputDecoration(
+                        labelText: 'Catatan (opsional)',
+                        hintText: 'Contoh: tidak pedas, es sedikit...',
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               actions: [
@@ -2023,7 +2279,7 @@ class _POSScreenState extends State<POSScreen> {
                       }
                     }
                     Navigator.pop(context);
-                    _addToCart(p, modifiers: selectedModifiers);
+                    _addToCart(p, modifiers: selectedModifiers, notes: itemNoteController.text.trim());
                   },
                   child: Text('Tambah'),
                 )
@@ -2161,7 +2417,9 @@ class _POSScreenState extends State<POSScreen> {
               ).then((selectedBill) {
                 if (selectedBill != null) {
                   setState(() {
-                    _cart = List<Map<String, dynamic>>.from(selectedBill['items']);
+                    _cart = ((selectedBill['items'] as List?) ?? [])
+                        .map((it) => _normalizePendingCartItem(it))
+                        .toList();
                     _activePendingBillId = selectedBill['id'];
                   });
                 }
@@ -2841,32 +3099,44 @@ class _POSScreenState extends State<POSScreen> {
                                   children: [
                                     Text('ITEM PESANAN:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey[600])),
                                     SizedBox(height: 8),
-                                    ...((order['items'] as List?) ?? []).map((item) => Padding(
-                                      padding: const EdgeInsets.only(bottom: 8.0),
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Row(
-                                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                            children: [
-                                              Expanded(child: Text('${item['name']}', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13))),
-                                              Text('x${item['quantity']}', style: TextStyle(fontWeight: FontWeight.bold)),
-                                            ],
-                                          ),
-                                          if (item['modifiers'] != null && (item['modifiers'] as List).isNotEmpty)
-                                            Padding(
-                                              padding: const EdgeInsets.only(left: 8.0, top: 2),
-                                              child: Column(
-                                                crossAxisAlignment: CrossAxisAlignment.start,
-                                                children: (item['modifiers'] as List).map((mod) => Text(
-                                                  '- ${mod['optionName'] ?? mod['name']}',
-                                                  style: TextStyle(fontSize: 11, color: Colors.blueGrey[600], fontStyle: FontStyle.italic),
-                                                )).toList(),
-                                              ),
+                                    ...((order['items'] as List?) ?? []).map((item) {
+                                      final modLabels = _extractDisplayModifiers(item['modifiers']);
+                                      final itemNote = _extractDisplayNote(item);
+                                      return Padding(
+                                        padding: const EdgeInsets.only(bottom: 8.0),
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                              children: [
+                                                Expanded(child: Text('${item['name']}', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13))),
+                                                Text('x${item['quantity']}', style: TextStyle(fontWeight: FontWeight.bold)),
+                                              ],
                                             ),
-                                        ],
-                                      ),
-                                    )).toList(),
+                                            if (modLabels.isNotEmpty)
+                                              Padding(
+                                                padding: const EdgeInsets.only(left: 8.0, top: 2),
+                                                child: Column(
+                                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                                  children: modLabels.map((label) => Text(
+                                                    '- $label',
+                                                    style: TextStyle(fontSize: 11, color: Colors.blueGrey[600], fontStyle: FontStyle.italic),
+                                                  )).toList(),
+                                                ),
+                                              ),
+                                            if (itemNote.isNotEmpty)
+                                              Padding(
+                                                padding: const EdgeInsets.only(left: 8.0, top: 2),
+                                                child: Text(
+                                                  'Ket: $itemNote',
+                                                  style: TextStyle(fontSize: 11, color: Colors.amber[900], fontWeight: FontWeight.w600),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      );
+                                    }).toList(),
                                   ],
                                 ),
                               ),

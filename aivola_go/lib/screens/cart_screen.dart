@@ -196,7 +196,69 @@ class _CartScreenState extends State<CartScreen> {
     );
   }
 
+  void _showItemNoteDialog(CartItem item, CartProvider cartProvider, Color primaryColor) {
+    final controller = TextEditingController(text: item.notes);
+    showDialog(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text("Catatan Menu", style: GoogleFonts.outfit(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 17)),
+            SizedBox(height: 2),
+            Text(
+              item.product.name,
+              style: TextStyle(color: Colors.white70, fontSize: 12),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 120,
+          style: const TextStyle(color: Colors.white, fontSize: 14),
+          decoration: InputDecoration(
+            hintText: "Contoh: tidak pedas, es sedikit, bungkus pisah...",
+            hintStyle: const TextStyle(color: Colors.white38, fontSize: 13),
+            counterStyle: const TextStyle(color: Colors.white38, fontSize: 11),
+            filled: true,
+            fillColor: Colors.white.withOpacity(0.08),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+        actions: [
+          if (item.notes.trim().isNotEmpty)
+            TextButton(
+              onPressed: () {
+                cartProvider.updateItemNote(item.cartKey, '');
+                Navigator.pop(dialogCtx);
+              },
+              child: const Text("Hapus", style: TextStyle(color: Colors.redAccent)),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx),
+            child: const Text("Batal", style: TextStyle(color: Colors.white54)),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              cartProvider.updateItemNote(item.cartKey, controller.text.trim());
+              Navigator.pop(dialogCtx);
+            },
+            style: ElevatedButton.styleFrom(backgroundColor: primaryColor),
+            child: const Text("Simpan", style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildCartItem(CartItem item, CartProvider cartProvider, Color primaryColor) {
+    final trimmedNote = item.notes.trim();
     return Container(
       margin: EdgeInsets.only(bottom: 12),
       padding: EdgeInsets.all(12),
@@ -206,6 +268,7 @@ class _CartScreenState extends State<CartScreen> {
         border: Border.all(color: Colors.white.withOpacity(0.05)),
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
             width: 60,
@@ -222,17 +285,57 @@ class _CartScreenState extends State<CartScreen> {
               children: [
                 Text(item.product.name, style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
                 Text(CurrencyFormat.convertToIdr(item.product.price, 0), style: TextStyle(color: primaryColor, fontSize: 12)),
+                SizedBox(height: 6),
+                GestureDetector(
+                  onTap: () => _showItemNoteDialog(item, cartProvider, primaryColor),
+                  child: trimmedNote.isNotEmpty
+                      ? Container(
+                          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.amberAccent.withOpacity(0.12),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.amberAccent.withOpacity(0.35)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.edit_note_rounded, size: 14, color: Colors.amberAccent),
+                              SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  "Ket: $trimmedNote",
+                                  style: TextStyle(color: Colors.amberAccent, fontSize: 11, fontWeight: FontWeight.w600),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      : Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.edit_note_rounded, size: 15, color: primaryColor.withOpacity(0.9)),
+                            SizedBox(width: 4),
+                            Text(
+                              "+ Catatan",
+                              style: TextStyle(color: primaryColor.withOpacity(0.9), fontSize: 11, fontWeight: FontWeight.w600),
+                            ),
+                          ],
+                        ),
+                ),
               ],
             ),
           ),
+          SizedBox(width: 8),
           Row(
             children: [
-              _buildQtyBtn(Icons.remove, () => cartProvider.decrementItem(item.product.id)),
+              _buildQtyBtn(Icons.remove, () => cartProvider.decrementByKey(item.cartKey)),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 10.0),
                 child: Text("${item.quantity}", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
               ),
-              _buildQtyBtn(Icons.add, () => cartProvider.addItem(item.product)),
+              _buildQtyBtn(Icons.add, () => cartProvider.incrementByKey(item.cartKey)),
             ],
           )
         ],
@@ -643,7 +746,16 @@ class _CartScreenState extends State<CartScreen> {
 
     showDialog(context: context, barrierDismissible: false, builder: (context) => Center(child: CircularProgressIndicator(color: primaryColor)));
 
-    final items = cartProvider.items.values.map((item) => {"productId": item.product.id, "quantity": item.quantity, "price": item.product.price}).toList();
+    final items = cartProvider.items.values.map((item) {
+      final trimmedNote = item.notes.trim();
+      return {
+        "productId": item.product.id,
+        "quantity": item.quantity,
+        "price": item.product.price,
+        if (trimmedNote.isNotEmpty) "notes": trimmedNote,
+        if (trimmedNote.isNotEmpty) "modifiers": {"Catatan": {"name": trimmedNote}},
+      };
+    }).toList();
     final branchProvider = Provider.of<BranchProvider>(context, listen: false);
 
     // Tentukan order type jika merchant hanya buka salah satu

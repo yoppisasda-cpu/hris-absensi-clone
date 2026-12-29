@@ -139,11 +139,26 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
           Divider(color: Colors.white.withOpacity(0.05), height: 25),
           ...order.items.take(3).map((item) => Padding(
             padding: const EdgeInsets.only(bottom: 6.0),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(child: Text("${item.quantity}x ${item.productName}", style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 13), overflow: TextOverflow.ellipsis)),
-                Text(CurrencyFormat.convertToIdr(item.total, 0), style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 13)),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(child: Text("${item.quantity}x ${item.productName}", style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 13), overflow: TextOverflow.ellipsis)),
+                    Text(CurrencyFormat.convertToIdr(item.total, 0), style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 13)),
+                  ],
+                ),
+                if (item.notes != null && item.notes!.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2.0, left: 6.0),
+                    child: Text(
+                      "Ket: ${item.notes}",
+                      style: TextStyle(color: Colors.amberAccent.withOpacity(0.9), fontSize: 11, fontStyle: FontStyle.italic),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
               ],
             ),
           )),

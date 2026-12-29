@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:image/image.dart' as img;
 import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
@@ -33,6 +34,81 @@ class PrinterService {
   static const String _prefAutoPrint = 'auto_print_receipt';
   static const String _prefAutoPrintKitchen = 'auto_print_kitchen';
   static const String _prefAutoPrintBar = 'auto_print_bar';
+
+  // Parse modifiers safely whether they come as List (mobile_app), Map (POS Web / DB), or JSON string
+  List<String> _extractModifierLabels(dynamic rawModifiers) {
+    dynamic mods = rawModifiers;
+    if (mods is String && mods.trim().isNotEmpty) {
+      try {
+        mods = jsonDecode(mods);
+      } catch (_) {
+        return [];
+      }
+    }
+    final List<String> labels = [];
+    if (mods is List) {
+      for (final mod in mods) {
+        if (mod is Map) {
+          final group = (mod['groupName'] ?? mod['key'] ?? '').toString().trim();
+          if (group.toLowerCase() == 'catatan') continue;
+          final name = (mod['optionName'] ?? mod['name'] ?? '').toString().trim();
+          if (name.isNotEmpty) labels.add(name);
+        } else if (mod != null && mod.toString().trim().isNotEmpty) {
+          labels.add(mod.toString().trim());
+        }
+      }
+    } else if (mods is Map) {
+      mods.forEach((key, val) {
+        final k = key.toString().trim();
+        if (k.toLowerCase() == 'catatan') return;
+        String valName = '';
+        if (val is Map) {
+          valName = (val['optionName'] ?? val['name'] ?? '').toString().trim();
+        } else if (val != null) {
+          valName = val.toString().trim();
+        }
+        if (valName.isNotEmpty) {
+          final isNumericKey = RegExp(r'^\d+$').hasMatch(k);
+          labels.add(isNumericKey ? valName : '$k: $valName');
+        }
+      });
+    }
+    return labels;
+  }
+
+  // Extract optional per-item note from item['notes'] or modifiers['Catatan'] without duplicating
+  String _extractItemNote(dynamic item) {
+    if (item is! Map) return '';
+    final direct = (item['notes'] ?? '').toString().trim();
+    if (direct.isNotEmpty) return direct;
+
+    dynamic mods = item['modifiers'];
+    if (mods is String && mods.trim().isNotEmpty) {
+      try {
+        mods = jsonDecode(mods);
+      } catch (_) {
+        return '';
+      }
+    }
+    if (mods is Map) {
+      for (final entry in mods.entries) {
+        if (entry.key.toString().trim().toLowerCase() == 'catatan') {
+          final val = entry.value;
+          if (val is Map) {
+            return (val['optionName'] ?? val['name'] ?? '').toString().trim();
+          }
+          return (val ?? '').toString().trim();
+        }
+      }
+    } else if (mods is List) {
+      for (final mod in mods) {
+        if (mod is Map && (mod['groupName'] ?? mod['key'] ?? '').toString().trim().toLowerCase() == 'catatan') {
+          return (mod['optionName'] ?? mod['name'] ?? '').toString().trim();
+        }
+      }
+    }
+    return '';
+  }
   static const String _prefAutoPrintLabel = 'auto_print_label';
   
   // Store Metadata keys
@@ -371,11 +447,13 @@ class PrinterService {
         ]);
         
         // Add Modifiers/Customizations
-        final List? modifiers = item['modifiers'];
-        if (modifiers != null && modifiers.isNotEmpty) {
-          for (var mod in modifiers) {
-            bytes += generator.text(' - ${mod['optionName'] ?? mod['name']}', styles: PosStyles(fontType: PosFontType.fontB));
-          }
+        final modifierLabels = _extractModifierLabels(item['modifiers']);
+        for (final label in modifierLabels) {
+          bytes += generator.text(' - $label', styles: PosStyles(fontType: PosFontType.fontB));
+        }
+        final itemNote = _extractItemNote(item);
+        if (itemNote.isNotEmpty) {
+          bytes += generator.text('  Ket: $itemNote', styles: PosStyles(fontType: PosFontType.fontB));
         }
       }
       bytes += generator.hr();
@@ -572,14 +650,13 @@ class PrinterService {
        bytes += generator.text('${item['quantity']}x ${item['name']}', styles: PosStyles(bold: true, height: PosTextSize.size2, width: PosTextSize.size2));
        
        // Add Modifiers
-       final List? modifiers = item['modifiers'];
-       if (modifiers != null && modifiers.isNotEmpty) {
-         for (var mod in modifiers) {
-           bytes += generator.text('  [ ] ${mod['optionName'] ?? mod['name']}', styles: PosStyles(bold: true, fontType: PosFontType.fontB));
-         }
+       final modifierLabels = _extractModifierLabels(item['modifiers']);
+       for (final label in modifierLabels) {
+         bytes += generator.text('  [ ] $label', styles: PosStyles(bold: true, fontType: PosFontType.fontB));
        }
-       if (item['notes'] != null && item['notes'].toString().trim().isNotEmpty) {
-         bytes += generator.text('  Ket: ${item['notes']}', styles: PosStyles(fontType: PosFontType.fontB));
+       final itemNote = _extractItemNote(item);
+       if (itemNote.isNotEmpty) {
+         bytes += generator.text('  Ket: $itemNote', styles: PosStyles(bold: true, fontType: PosFontType.fontB));
        }
        bytes += generator.feed(1);
     }
@@ -645,14 +722,13 @@ class PrinterService {
        bytes += generator.text('${item['quantity']}x ${item['name']}', styles: PosStyles(bold: true, height: PosTextSize.size2, width: PosTextSize.size2));
        
        // Add Modifiers
-       final List? modifiers = item['modifiers'];
-       if (modifiers != null && modifiers.isNotEmpty) {
-         for (var mod in modifiers) {
-           bytes += generator.text('  [ ] ${mod['optionName'] ?? mod['name']}', styles: PosStyles(bold: true, fontType: PosFontType.fontB));
-         }
+       final modifierLabels = _extractModifierLabels(item['modifiers']);
+       for (final label in modifierLabels) {
+         bytes += generator.text('  [ ] $label', styles: PosStyles(bold: true, fontType: PosFontType.fontB));
        }
-       if (item['notes'] != null && item['notes'].toString().trim().isNotEmpty) {
-         bytes += generator.text('  Ket: ${item['notes']}', styles: PosStyles(fontType: PosFontType.fontB));
+       final itemNote = _extractItemNote(item);
+       if (itemNote.isNotEmpty) {
+         bytes += generator.text('  Ket: $itemNote', styles: PosStyles(bold: true, fontType: PosFontType.fontB));
        }
        bytes += generator.feed(1);
     }
@@ -684,7 +760,8 @@ class PrinterService {
     for (var item in items) {
       final int qty = (item['quantity'] ?? 1).toInt();
       final String itemName = (item['name'] ?? '').toString();
-      final List? modifiers = item['modifiers'];
+      final List<String> modifierLabels = _extractModifierLabels(item['modifiers']);
+      final String itemNote = _extractItemNote(item);
 
       for (int i = 1; i <= qty; i++) {
         // 1. Order / Invoice & Tipe Penjualan (FontB ringkas)
@@ -708,14 +785,18 @@ class PrinterService {
           styles: const PosStyles(align: PosAlign.center, bold: true),
         );
 
-        // 4. Modifiers / Detail Item
-        if (modifiers != null && modifiers.isNotEmpty) {
-          for (var mod in modifiers) {
-            bytes += generator.text(
-              '- ${mod['optionName'] ?? mod['name']}',
-              styles: const PosStyles(align: PosAlign.center, fontType: PosFontType.fontB),
-            );
-          }
+        // 4. Modifiers / Detail Item & Catatan
+        for (final label in modifierLabels) {
+          bytes += generator.text(
+            '- $label',
+            styles: const PosStyles(align: PosAlign.center, fontType: PosFontType.fontB),
+          );
+        }
+        if (itemNote.isNotEmpty) {
+          bytes += generator.text(
+            'Ket: $itemNote',
+            styles: const PosStyles(align: PosAlign.center, bold: true, fontType: PosFontType.fontB),
+          );
         }
 
         // 5. Nomor item & waktu ringkas
@@ -783,14 +864,18 @@ class PrinterService {
                         pw.Text((item['quantity'] * item['price']).toStringAsFixed(0), style: pw.TextStyle(fontSize: 8)),
                       ],
                     ),
-                    // Add Modifiers/Customizations
-                    if (item['modifiers'] != null && (item['modifiers'] as List).isNotEmpty)
-                      ...((item['modifiers'] as List)).map((mod) {
-                        return pw.Padding(
-                          padding: const pw.EdgeInsets.only(left: 8.0),
-                          child: pw.Text('- ${mod['optionName'] ?? mod['name']}', style: pw.TextStyle(fontSize: 7, fontStyle: pw.FontStyle.italic)),
-                        );
-                      }).toList(),
+                    // Add Modifiers/Customizations & Item Note
+                    ..._extractModifierLabels(item['modifiers']).map((label) {
+                      return pw.Padding(
+                        padding: const pw.EdgeInsets.only(left: 8.0),
+                        child: pw.Text('- $label', style: pw.TextStyle(fontSize: 7, fontStyle: pw.FontStyle.italic)),
+                      );
+                    }).toList(),
+                    if (_extractItemNote(item).isNotEmpty)
+                      pw.Padding(
+                        padding: const pw.EdgeInsets.only(left: 8.0),
+                        child: pw.Text('Ket: ${_extractItemNote(item)}', style: pw.TextStyle(fontSize: 7, fontWeight: pw.FontWeight.bold)),
+                      ),
                   ],
                 );
               }).toList(),

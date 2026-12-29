@@ -81,9 +81,18 @@ class _PosPendingBillsScreenState extends State<PosPendingBillsScreen> {
                   itemCount: _pendingBills.length,
                   itemBuilder: (context, index) {
                     final bill = _pendingBills[index];
-                    final items = bill['items'] as List;
+                    final items = (bill['items'] as List?) ?? [];
                     double total = 0;
-                    items.forEach((item) => total += (item['price'] * item['quantity']));
+                    final List<String> notePreviews = [];
+                    for (final item in items) {
+                      final num price = (item['price'] as num?) ?? 0;
+                      final num qty = (item['quantity'] ?? item['qty'] ?? 1) as num;
+                      total += (price * qty).toDouble();
+                      final note = (item['notes'] ?? '').toString().trim();
+                      if (note.isNotEmpty) {
+                        notePreviews.add('${item['name'] ?? 'Item'}: $note');
+                      }
+                    }
 
                     return Card(
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -94,7 +103,14 @@ class _PosPendingBillsScreenState extends State<PosPendingBillsScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text('${items.length} item - Rp ${total.toStringAsFixed(0)}'),
-                            Text('Dibuat: ${DateFormat('HH:mm').format(DateTime.parse(bill['createdAt']).toLocal())} oleh ${bill['user']['name']}', style: TextStyle(fontSize: 11)),
+                            if (notePreviews.isNotEmpty)
+                              Text(
+                                'Ket: ${notePreviews.join(' • ')}',
+                                style: TextStyle(fontSize: 11, color: Colors.amber[900], fontWeight: FontWeight.w600),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            Text('Dibuat: ${DateFormat('HH:mm').format(DateTime.parse(bill['createdAt']).toLocal())} oleh ${bill['user']?['name'] ?? 'Kasir'}', style: TextStyle(fontSize: 11)),
                           ],
                         ),
                         trailing: Row(

@@ -1490,6 +1490,39 @@ export default function POSPage() {
         const restoredCart: CartItem[] = parsedItems.map((item: any, idx: number) => {
             const prodId = Number(item.id || item.productId);
             const existingProd = products.find(p => p.id === prodId);
+            let extractedNote = typeof item.notes === 'string' ? item.notes.trim() : '';
+            let normalizedModifiers: Record<string, any> | null = null;
+            let rawMods = item.modifiers;
+            if (typeof rawMods === 'string' && rawMods.trim()) {
+                try { rawMods = JSON.parse(rawMods); } catch { rawMods = null; }
+            }
+            if (Array.isArray(rawMods)) {
+                const modObj: Record<string, any> = {};
+                rawMods.forEach((m: any, mIdx: number) => {
+                    if (!m || typeof m !== 'object') return;
+                    const gName = String(m.groupName || m.key || `Opsi ${mIdx + 1}`).trim();
+                    const oName = String(m.optionName || m.name || '').trim();
+                    if (gName.toLowerCase() === 'catatan') {
+                        if (!extractedNote && oName) extractedNote = oName;
+                        return;
+                    }
+                    if (oName) {
+                        modObj[gName] = { ...m, name: oName, price: Number(m.price) || 0 };
+                    }
+                });
+                if (Object.keys(modObj).length > 0) normalizedModifiers = modObj;
+            } else if (rawMods && typeof rawMods === 'object') {
+                const modObj: Record<string, any> = {};
+                Object.entries(rawMods).forEach(([k, v]: [string, any]) => {
+                    if (k.trim().toLowerCase() === 'catatan') {
+                        const noteVal = typeof v === 'object' && v !== null ? String(v.optionName || v.name || '').trim() : String(v || '').trim();
+                        if (!extractedNote && noteVal) extractedNote = noteVal;
+                        return;
+                    }
+                    modObj[k] = v;
+                });
+                if (Object.keys(modObj).length > 0) normalizedModifiers = modObj;
+            }
             return {
                 id: prodId,
                 name: item.name || existingProd?.name || 'Produk',
@@ -1501,8 +1534,8 @@ export default function POSPage() {
                 category: existingProd?.category,
                 categoryId: existingProd?.categoryId,
                 fnbType: item.fnbType || existingProd?.fnbType,
-                notes: item.notes,
-                modifiers: item.modifiers || null,
+                notes: extractedNote || undefined,
+                modifiers: normalizedModifiers,
                 cartId: item.cartId || `${prodId}-${Date.now()}-${idx}`,
                 isDiscountable: item.isDiscountable !== undefined ? item.isDiscountable : (existingProd?.isDiscountable ?? true)
             };
@@ -4466,7 +4499,35 @@ export default function POSPage() {
                                                 </div>
                                                 <div className="divide-y divide-white/5 space-y-2">
                                                     {itemsList.map((item: any, idx: number) => {
-                                                        const itemMods = Array.isArray(item.modifiers) ? item.modifiers : (typeof item.modifiers === 'string' ? JSON.parse(item.modifiers || '[]') : []);
+                                                        let rawMods: any = item.modifiers;
+                                                        if (typeof rawMods === 'string') {
+                                                            try { rawMods = JSON.parse(rawMods || 'null'); } catch { rawMods = null; }
+                                                        }
+                                                        const itemMods: Array<{ label: string; price?: number; isNote?: boolean }> = [];
+                                                        if (Array.isArray(rawMods)) {
+                                                            rawMods.forEach((mod: any) => {
+                                                                const gName = String(mod?.groupName || '').trim();
+                                                                const oName = String(mod?.optionName || mod?.name || '').trim();
+                                                                if (!oName) return;
+                                                                const isNote = gName.toLowerCase() === 'catatan';
+                                                                itemMods.push({ label: isNote ? `Ket: ${oName}` : oName, price: Number(mod?.price) || 0, isNote });
+                                                            });
+                                                        } else if (rawMods && typeof rawMods === 'object') {
+                                                            Object.entries(rawMods).forEach(([k, v]: [string, any]) => {
+                                                                const valName = typeof v === 'object' && v !== null ? String(v.optionName || v.name || '').trim() : String(v || '').trim();
+                                                                if (!valName) return;
+                                                                const isNote = k.toLowerCase() === 'catatan';
+                                                                itemMods.push({
+                                                                    label: isNote ? `Ket: ${valName}` : (/^\d+$/.test(k) ? valName : `${k}: ${valName}`),
+                                                                    price: typeof v === 'object' && v !== null ? (Number(v.price) || 0) : 0,
+                                                                    isNote
+                                                                });
+                                                            });
+                                                        }
+                                                        const extraNote = typeof item.notes === 'string' ? item.notes.trim() : '';
+                                                        if (extraNote && !itemMods.some(m => m.isNote)) {
+                                                            itemMods.push({ label: `Ket: ${extraNote}`, isNote: true });
+                                                        }
                                                         return (
                                                             <div key={idx} className="pt-2 first:pt-0">
                                                                 <div className="flex items-center justify-between text-xs">
@@ -4480,10 +4541,12 @@ export default function POSPage() {
                                                                         Rp {Number(item.subtotal || (item.price * (item.quantity || item.qty || 1))).toLocaleString('id-ID')}
                                                                     </span>
                                                                 </div>
-                                                                {itemMods && itemMods.length > 0 && (
+                                                                {itemMods.length > 0 && (
                                                                     <div className="text-[10px] text-slate-400 italic pl-3 pt-0.5 space-y-0.5">
-                                                                        {itemMods.map((mod: any, mIdx: number) => (
-                                                                            <div key={mIdx}>+ {mod.optionName || mod.name} {mod.price > 0 ? `(+Rp ${Number(mod.price).toLocaleString('id-ID')})` : ''}</div>
+                                                                        {itemMods.map((mod, mIdx) => (
+                                                                            <div key={mIdx} className={mod.isNote ? 'text-amber-300 font-semibold not-italic' : ''}>
+                                                                                {mod.isNote ? `📝 ${mod.label}` : `+ ${mod.label}`} {mod.price && mod.price > 0 ? `(+Rp ${Number(mod.price).toLocaleString('id-ID')})` : ''}
+                                                                            </div>
                                                                         ))}
                                                                     </div>
                                                                 )}
