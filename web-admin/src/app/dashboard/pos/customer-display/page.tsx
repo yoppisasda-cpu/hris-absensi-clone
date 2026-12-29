@@ -84,15 +84,17 @@ export default function CustomerDisplayPage() {
     const itemsEndRef = useRef<HTMLDivElement>(null);
     const itemsContainerRef = useRef<HTMLDivElement>(null);
 
-    // Live Clock
+    // Live Clock (update tiap 15 detik, format HH:MM agar tidak re-render penuh tiap 1 detik)
     useEffect(() => {
         const updateClock = () => {
             const now = new Date();
-            setCurrentTime(now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-            setCurrentDate(now.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' }));
+            const nextTime = now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+            const nextDate = now.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' });
+            setCurrentTime(prev => (prev === nextTime ? prev : nextTime));
+            setCurrentDate(prev => (prev === nextDate ? prev : nextDate));
         };
         updateClock();
-        const timer = setInterval(updateClock, 1000);
+        const timer = setInterval(updateClock, 15000);
         return () => clearInterval(timer);
     }, []);
 
@@ -291,13 +293,8 @@ export default function CustomerDisplayPage() {
 
     return (
         <div className="min-h-screen h-screen w-screen bg-[#06080F] text-white flex flex-col overflow-hidden select-none font-sans relative">
-            {/* Background Ambient Glows */}
-            <div className="absolute -top-40 -left-40 w-96 h-96 bg-blue-600/15 rounded-full blur-[140px] pointer-events-none" />
-            <div className="absolute -bottom-40 -right-40 w-96 h-96 bg-indigo-600/15 rounded-full blur-[140px] pointer-events-none" />
-            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[600px] bg-purple-600/5 rounded-full blur-[160px] pointer-events-none" />
-
-            {/* TOP NAVIGATION BAR */}
-            <header className="h-20 px-8 border-b border-white/10 bg-[#0B0F19]/80 backdrop-blur-2xl flex items-center justify-between z-20 shrink-0">
+            {/* TOP NAVIGATION BAR (tanpa backdrop-blur/blur-orb agar 0 beban GPU di PC kasir) */}
+            <header className="h-20 px-8 border-b border-white/10 bg-[#0B0F19] flex items-center justify-between z-20 shrink-0">
                 {/* Brand / Outlet Logo */}
                 <div className="flex items-center gap-4">
                     {state.logoUrl ? (
@@ -317,7 +314,7 @@ export default function CustomerDisplayPage() {
                                 {state.tenantName || 'OUTLET KAMI'}
                             </h1>
                             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-widest bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                                 KASIR AKTIF
                             </span>
                         </div>
@@ -351,7 +348,7 @@ export default function CustomerDisplayPage() {
                     <div className="text-right">
                         <div className="text-base font-black tracking-wider text-white font-mono flex items-center gap-2 justify-end">
                             <Clock className="h-3.5 w-3.5 text-blue-400" />
-                            {currentTime || '00:00:00'}
+                            {currentTime || '00:00'}
                         </div>
                         <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-0.5">
                             {currentDate}
@@ -374,9 +371,7 @@ export default function CustomerDisplayPage() {
                 {!hasItems && !state.isCompleted && (
                     <div className="flex-1 flex gap-6 animate-in fade-in duration-500">
                         {/* Welcome Hero Box */}
-                        <div className="flex-[3] rounded-[36px] bg-gradient-to-br from-[#0F1424]/90 via-[#0C101C]/80 to-[#07090E]/90 border border-white/10 p-12 flex flex-col justify-between relative overflow-hidden backdrop-blur-xl shadow-2xl">
-                            <div className="absolute top-0 right-0 w-[500px] h-[500px] bg-blue-500/10 rounded-full blur-[120px] pointer-events-none" />
-                            <div className="absolute -bottom-20 -left-20 w-[400px] h-[400px] bg-purple-500/10 rounded-full blur-[120px] pointer-events-none" />
+                        <div className="flex-[3] rounded-[36px] bg-gradient-to-br from-[#0F1424] via-[#0C101C] to-[#07090E] border border-white/10 p-12 flex flex-col justify-between relative overflow-hidden shadow-xl">
 
                             <div>
                                 <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 text-xs font-black uppercase tracking-[0.2em] mb-6">
@@ -414,7 +409,7 @@ export default function CustomerDisplayPage() {
                         </div>
 
                         {/* Featured Showcase Box */}
-                        <div className="flex-[2] rounded-[36px] bg-[#0C101C]/80 border border-white/10 p-8 flex flex-col justify-between backdrop-blur-xl shadow-2xl">
+                        <div className="flex-[2] rounded-[36px] bg-[#0C101C] border border-white/10 p-8 flex flex-col justify-between shadow-xl">
                             <div>
                                 <div className="flex items-center justify-between mb-6">
                                     <div className="flex items-center gap-2 text-amber-400 text-xs font-black uppercase tracking-widest">
@@ -476,7 +471,7 @@ export default function CustomerDisplayPage() {
                 {hasItems && !state.isCompleted && (
                     <div className="flex-1 flex min-h-0 gap-6 animate-in fade-in duration-300">
                         {/* LEFT COLUMN: ITEM LIST (60%) */}
-                        <div className="flex-[3] min-h-0 rounded-[36px] bg-[#0C101C]/80 border border-white/10 flex flex-col overflow-hidden backdrop-blur-xl shadow-2xl">
+                        <div className="flex-[3] min-h-0 rounded-[36px] bg-[#0C101C] border border-white/10 flex flex-col overflow-hidden shadow-xl">
                             {/* Table Header */}
                             <div className="px-6 py-4 border-b border-white/10 bg-white/[0.02] flex items-center justify-between shrink-0">
                                 <div className="flex items-center gap-3">
@@ -576,8 +571,7 @@ export default function CustomerDisplayPage() {
                         {/* RIGHT COLUMN: TOTALS & PAYMENT (40%) */}
                         <div className="flex-[2] flex flex-col gap-6">
                             {/* Summary Card */}
-                            <div className="rounded-[36px] bg-gradient-to-br from-[#0F1424]/90 to-[#0C101C]/90 border border-white/10 p-8 flex flex-col justify-between backdrop-blur-xl shadow-2xl relative overflow-hidden">
-                                <div className="absolute top-0 right-0 w-64 h-64 bg-blue-500/10 rounded-full blur-[100px] pointer-events-none" />
+                            <div className="rounded-[36px] bg-gradient-to-br from-[#0F1424] to-[#0C101C] border border-white/10 p-8 flex flex-col justify-between shadow-xl relative overflow-hidden">
 
                                 <div className="space-y-4">
                                     <h4 className="text-xs font-black uppercase tracking-[0.2em] text-slate-400 pb-3 border-b border-white/10">
@@ -627,7 +621,7 @@ export default function CustomerDisplayPage() {
                             </div>
 
                             {/* Payment Method / QRIS Display Box */}
-                            <div className="flex-1 rounded-[36px] bg-[#0C101C]/80 border border-white/10 p-6 flex flex-col justify-center items-center text-center backdrop-blur-xl shadow-2xl relative overflow-hidden">
+                            <div className="flex-1 rounded-[36px] bg-[#0C101C] border border-white/10 p-6 flex flex-col justify-center items-center text-center shadow-xl relative overflow-hidden">
                                 {isQris ? (
                                     <div className="flex flex-col items-center">
                                         <div className="h-14 w-14 rounded-2xl bg-blue-500/10 border border-blue-500/30 flex items-center justify-center text-blue-400 mb-3">
@@ -684,12 +678,11 @@ export default function CustomerDisplayPage() {
 
                 {/* STATE 3: TRANSACTION SUCCESS OVERLAY */}
                 {state.isCompleted && state.lastSale && (
-                    <div className="absolute inset-0 bg-[#06080F]/95 backdrop-blur-3xl z-50 flex items-center justify-center p-8 animate-in zoom-in-95 duration-500">
-                        <div className="max-w-2xl w-full rounded-[48px] bg-gradient-to-b from-[#0F1424] to-[#0A0D16] border border-white/15 p-12 text-center shadow-[0_0_100px_rgba(59,130,246,0.2)] relative overflow-hidden">
-                            <div className="absolute top-0 left-1/2 -translate-x-1/2 w-96 h-96 bg-emerald-500/15 rounded-full blur-[120px] pointer-events-none" />
+                    <div className="absolute inset-0 bg-[#06080F]/95 z-50 flex items-center justify-center p-8">
+                        <div className="max-w-2xl w-full rounded-[48px] bg-gradient-to-b from-[#0F1424] to-[#0A0D16] border border-white/15 p-12 text-center shadow-2xl relative overflow-hidden">
 
                             {/* Checkmark Icon */}
-                            <div className="h-20 w-20 rounded-full bg-emerald-500/10 border-2 border-emerald-400 flex items-center justify-center text-emerald-400 mx-auto shadow-2xl shadow-emerald-500/30 animate-bounce">
+                            <div className="h-20 w-20 rounded-full bg-emerald-500/10 border-2 border-emerald-400 flex items-center justify-center text-emerald-400 mx-auto shadow-xl shadow-emerald-500/20">
                                 <CheckCircle2 className="h-10 w-10 stroke-[2.5]" />
                             </div>
 

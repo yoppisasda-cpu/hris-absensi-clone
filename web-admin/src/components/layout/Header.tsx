@@ -135,7 +135,7 @@ export default function Header() {
                 </div>
             )}
             
-            <header className="flex h-16 w-full items-center justify-between px-6 glass rounded-2xl border border-white/10 shadow-premium bg-slate-900/40">
+            <header className="flex h-16 w-full items-center justify-between px-6 rounded-2xl border border-white/10 shadow-premium bg-slate-900/95">
                 <div className="flex items-center gap-4">
                     {/* MODULE PICKER - Refined Premium Style */}
                     {allowedModules === 'BOTH' ? (
@@ -158,7 +158,7 @@ export default function Header() {
                             {isModuleOpen && (
                                 <>
                                     <div className="fixed inset-0 z-40" onClick={() => setIsModuleOpen(false)} />
-                                    <div className="absolute left-0 mt-3 w-64 bg-white/90 dark:bg-slate-900/95 backdrop-blur-2xl rounded-2xl border border-white/20 dark:border-white/5 shadow-2xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-200 origin-top-left p-2">
+                                    <div className="absolute left-0 mt-3 w-64 bg-white dark:bg-slate-900 rounded-2xl border border-white/20 dark:border-white/10 shadow-2xl z-50 overflow-hidden origin-top-left p-2">
                                         <button 
                                             onClick={() => {
                                                 setActiveModule('ABSENSI');
@@ -199,7 +199,7 @@ export default function Header() {
 
                 {/* COMPANY IDENTIFIER BADGE */}
                 <div className="flex-1 flex justify-center px-4">
-                    <div className="flex items-center gap-2 px-4 py-1.5 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 shadow-sm animate-pulse-slow">
+                    <div className="flex items-center gap-2 px-4 py-1.5 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 shadow-sm">
                         <Globe className="h-4 w-4 text-indigo-400" />
                         <span className="text-[11px] font-black text-indigo-400 uppercase tracking-[0.2em]">
                             {companyName || 'Loading...'}
@@ -238,7 +238,7 @@ export default function Header() {
                         {isNotifOpen && (
                             <>
                                 <div className="fixed inset-0 z-40" onClick={() => setIsNotifOpen(false)} />
-                                <div className="absolute right-0 mt-4 w-80 bg-white/95 dark:bg-slate-900/98 backdrop-blur-2xl rounded-2xl border border-white/20 dark:border-white/5 shadow-2xl z-50 overflow-hidden animate-in fade-in slide-in-from-top-4 duration-300">
+                                <div className="absolute right-0 mt-4 w-80 bg-white dark:bg-slate-900 rounded-2xl border border-white/20 dark:border-white/10 shadow-2xl z-50 overflow-hidden">
                                     <div className="p-4 border-b border-white/5 flex items-center justify-between">
                                         <h3 className="text-xs font-black uppercase tracking-widest text-slate-400">Notifikasi</h3>
                                         <button onClick={markAllAsRead} className="text-[10px] font-black text-indigo-500 uppercase tracking-tighter">Read All</button>

@@ -289,7 +289,7 @@ export default function Sidebar() {
                                 setActiveModule(next);
                                 localStorage.setItem('activeModule', next);
                             }}
-                            className={`flex w-full items-center justify-between gap-3 rounded-xl p-3 text-[13px] font-bold transition-all border group relative overflow-hidden backdrop-blur-sm shadow-lg ${
+                            className={`flex w-full items-center justify-between gap-3 rounded-xl p-3 text-[13px] font-bold transition-colors border group relative overflow-hidden shadow-lg ${
                                 activeModule === 'ABSENSI' 
                                 ? 'bg-indigo-600/20 text-indigo-400 border-indigo-500/30' 
                                 : 'bg-emerald-600/20 text-emerald-400 border-emerald-500/30'
@@ -309,7 +309,7 @@ export default function Sidebar() {
                 )}
 
                 {isMounted && userRole !== 'CASHIER' && userRole !== 'POS_VIEWER' && (
-                    <Link href="/dashboard/executive" className="flex items-center gap-3 rounded-md px-3 py-2 text-sm font-black bg-gradient-to-r from-blue-600/20 to-indigo-600/20 hover:from-blue-600/40 hover:to-indigo-600/40 text-blue-400 hover:text-white border border-blue-500/30 transition-all mb-2 animate-pulse shadow-lg shadow-blue-500/10">
+                    <Link href="/dashboard/executive" className="flex items-center gap-3 rounded-md px-3 py-2 text-sm font-black bg-gradient-to-r from-blue-600/20 to-indigo-600/20 hover:from-blue-600/40 hover:to-indigo-600/40 text-blue-400 hover:text-white border border-blue-500/30 transition-colors mb-2 shadow-lg shadow-blue-500/10">
                         <Monitor className="h-5 w-5" />
                         EXECUTIVE INTEL
                     </Link>
@@ -692,7 +692,7 @@ export default function Sidebar() {
             <div className="mt-auto border-t border-slate-700 p-4">
                 {isMounted && userRole !== 'POS_VIEWER' && userRole !== 'CASHIER' && (
                     <Link href="/dashboard/store" className="flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium bg-gradient-to-r from-purple-600/10 to-blue-600/10 text-purple-400 hover:bg-slate-800 transition-colors border border-purple-500/20 mb-2">
-                        <ShoppingBag className="h-5 w-5 animate-pulse" />
+                        <ShoppingBag className="h-5 w-5" />
                         Aivola.id Store
                     </Link>
                 )}

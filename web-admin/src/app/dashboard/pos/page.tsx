@@ -2040,7 +2040,7 @@ export default function POSPage() {
                 <div className="mb-3 mx-2 p-3 rounded-2xl bg-rose-600/20 border-2 border-rose-500/60 shadow-lg shadow-rose-950/40 flex flex-col gap-2 animate-in fade-in slide-in-from-top-2">
                     <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 text-rose-200 font-black text-xs uppercase tracking-wider">
-                            <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 animate-pulse" />
+                            <AlertCircle className="h-4 w-4 text-rose-400 shrink-0" />
                             <span>⚠️ {failedPrintJobs.length} Tiket Printer GAGAL Tercetak — Segera Cetak Ulang!</span>
                         </div>
                     </div>
