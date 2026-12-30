@@ -23257,12 +23257,16 @@ const buildPosWhereClause = async (req: Request, tenantId: number, query: any) =
     queryParams.push(new Date(`${nextMoDateStr}T00:00:00+07:00`));
   }
 
-  // Payment Method Filter (Strictly: TUNAI, QRIS, EDC, TRANSFER)
+  // Payment Method Filter (TUNAI, QRIS, EDC, TRANSFER, ONLINE (AIVOLA))
+  const onlineAivolaSql = `(s."notes" ILIKE '%[MIDTRANS]%' OR s."notes" ILIKE '%[XENDIT]%' OR COALESCE(s."platformFee", 0) > 0 OR s."paymentMethod" ILIKE '%ONLINE (AIVOLA)%' OR s."paymentMethod" ILIKE '%ONLINE PAYMENT%')`;
   if (paymentMethod && paymentMethod !== 'all') {
     const pmUpper = String(paymentMethod).toUpperCase();
-    if (pmUpper === 'TUNAI' || pmUpper === 'CASH') {
+    if (pmUpper === 'ONLINE_AIVOLA' || pmUpper === 'ONLINE (AIVOLA)' || pmUpper === 'MIDTRANS') {
+      whereConditions.push(onlineAivolaSql);
+    } else if (pmUpper === 'TUNAI' || pmUpper === 'CASH') {
       whereConditions.push(`(
         (s."paymentMethod" = 'TUNAI' OR s."paymentMethod" = 'Bayar di Kasir' OR s."notes" ILIKE '%TUNAI%' OR s."notes" ILIKE '%CASH%' OR fa."type" = 'CASH' OR fa."name" ILIKE '%TUNAI%' OR fa."name" ILIKE '%KAS%')
+        AND NOT ${onlineAivolaSql}
         AND NOT (
           s."paymentMethod" = 'QRIS' OR s."notes" ILIKE '%QRIS%' OR fa."name" ILIKE '%QRIS%' OR
           s."paymentMethod" = 'EDC' OR s."paymentMethod" ILIKE '%DEBIT%' OR s."notes" ILIKE '%DEBIT%' OR s."notes" ILIKE '%EDC%' OR s."notes" ILIKE '%KREDIT%' OR s."notes" ILIKE '%CREDIT%' OR fa."name" ILIKE '%DEBIT%' OR fa."name" ILIKE '%EDC%' OR (s."paymentReference" IS NOT NULL AND s."paymentReference" != '') OR
@@ -23270,17 +23274,21 @@ const buildPosWhereClause = async (req: Request, tenantId: number, query: any) =
         )
       )`);
     } else if (pmUpper === 'QRIS') {
-      whereConditions.push(`(s."paymentMethod" = 'QRIS' OR s."notes" ILIKE '%QRIS%' OR fa."name" ILIKE '%QRIS%')`);
+      whereConditions.push(`((s."paymentMethod" = 'QRIS' OR s."notes" ILIKE '%QRIS%' OR fa."name" ILIKE '%QRIS%') AND NOT ${onlineAivolaSql})`);
     } else if (pmUpper === 'EDC' || pmUpper === 'DEBIT' || pmUpper === 'CREDIT' || pmUpper === 'KREDIT') {
       whereConditions.push(`(
-        s."paymentMethod" = 'EDC' OR s."paymentMethod" ILIKE '%DEBIT%' OR s."paymentMethod" ILIKE '%EDC%' OR s."paymentMethod" ILIKE '%KREDIT%' OR s."paymentMethod" ILIKE '%CREDIT%' OR
-        s."notes" ILIKE '%DEBIT%' OR s."notes" ILIKE '%EDC%' OR s."notes" ILIKE '%KREDIT%' OR s."notes" ILIKE '%CREDIT%' OR
-        fa."name" ILIKE '%DEBIT%' OR fa."name" ILIKE '%EDC%' OR fa."name" ILIKE '%MANDIRI%' OR fa."name" ILIKE '%BCA%' OR
-        (s."paymentReference" IS NOT NULL AND s."paymentReference" != '')
+        (
+          s."paymentMethod" = 'EDC' OR s."paymentMethod" ILIKE '%DEBIT%' OR s."paymentMethod" ILIKE '%EDC%' OR s."paymentMethod" ILIKE '%KREDIT%' OR s."paymentMethod" ILIKE '%CREDIT%' OR
+          s."notes" ILIKE '%DEBIT%' OR s."notes" ILIKE '%EDC%' OR s."notes" ILIKE '%KREDIT%' OR s."notes" ILIKE '%CREDIT%' OR
+          fa."name" ILIKE '%DEBIT%' OR fa."name" ILIKE '%EDC%' OR fa."name" ILIKE '%MANDIRI%' OR fa."name" ILIKE '%BCA%' OR
+          (s."paymentReference" IS NOT NULL AND s."paymentReference" != '')
+        )
+        AND NOT ${onlineAivolaSql}
       )`);
     } else if (pmUpper === 'TRANSFER') {
       whereConditions.push(`(
         (s."paymentMethod" = 'TRANSFER' OR s."notes" ILIKE '%TRANSFER%' OR fa."name" ILIKE '%TRANSFER%' OR fa."name" ILIKE '%BANK%' OR fa."name" ILIKE '%REK%')
+        AND NOT ${onlineAivolaSql}
         AND NOT (s."paymentMethod" = 'QRIS' OR s."notes" ILIKE '%QRIS%' OR s."paymentMethod" = 'EDC' OR s."notes" ILIKE '%EDC%' OR s."notes" ILIKE '%DEBIT%')
       )`);
     } else {
@@ -23447,6 +23455,7 @@ app.get('/api/pos/analytics/summary', tenantMiddleware, async (req: Request, res
       FROM (
         SELECT 
           CASE 
+            WHEN s."notes" ILIKE '%[MIDTRANS]%' OR s."notes" ILIKE '%[XENDIT]%' OR COALESCE(s."platformFee", 0) > 0 OR s."paymentMethod" ILIKE '%ONLINE (AIVOLA)%' OR s."paymentMethod" ILIKE '%ONLINE PAYMENT%' THEN 'ONLINE (AIVOLA)'
             WHEN s."paymentMethod" = 'QRIS' OR s."notes" ILIKE '%QRIS%' OR fa."name" ILIKE '%QRIS%' THEN 'QRIS'
             WHEN s."paymentMethod" = 'EDC' OR s."paymentMethod" ILIKE '%DEBIT%' OR s."notes" ILIKE '%DEBIT%' OR s."notes" ILIKE '%EDC%' OR s."notes" ILIKE '%KREDIT%' OR s."notes" ILIKE '%CREDIT%' OR fa."name" ILIKE '%DEBIT%' OR fa."name" ILIKE '%EDC%' OR (s."paymentReference" IS NOT NULL AND s."paymentReference" != '') THEN 'EDC'
             WHEN s."paymentMethod" = 'TRANSFER' OR s."notes" ILIKE '%TRANSFER%' OR fa."name" ILIKE '%TRANSFER%' THEN 'TRANSFER'
@@ -23782,12 +23791,16 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
       }
     }
 
-    // Payment Filter (Strictly: TUNAI, QRIS, EDC, TRANSFER)
+    // Payment Filter (TUNAI, QRIS, EDC, TRANSFER, ONLINE (AIVOLA))
+    const exportOnlineAivolaSql = `(s."notes" ILIKE '%[MIDTRANS]%' OR s."notes" ILIKE '%[XENDIT]%' OR COALESCE(s."platformFee", 0) > 0 OR s."paymentMethod" ILIKE '%ONLINE (AIVOLA)%' OR s."paymentMethod" ILIKE '%ONLINE PAYMENT%')`;
     if (paymentMethod && paymentMethod !== 'all') {
       const pmUpper = String(paymentMethod).toUpperCase();
-      if (pmUpper === 'TUNAI' || pmUpper === 'CASH') {
+      if (pmUpper === 'ONLINE_AIVOLA' || pmUpper === 'ONLINE (AIVOLA)' || pmUpper === 'MIDTRANS') {
+        whereConditions.push(exportOnlineAivolaSql);
+      } else if (pmUpper === 'TUNAI' || pmUpper === 'CASH') {
         whereConditions.push(`(
           (s."paymentMethod" = 'TUNAI' OR s."paymentMethod" = 'Bayar di Kasir' OR s."notes" ILIKE '%TUNAI%' OR s."notes" ILIKE '%CASH%' OR fa."type" = 'CASH' OR fa."name" ILIKE '%TUNAI%' OR fa."name" ILIKE '%KAS%')
+          AND NOT ${exportOnlineAivolaSql}
           AND NOT (
             s."paymentMethod" = 'QRIS' OR s."notes" ILIKE '%QRIS%' OR fa."name" ILIKE '%QRIS%' OR
             s."paymentMethod" = 'EDC' OR s."paymentMethod" ILIKE '%DEBIT%' OR s."notes" ILIKE '%DEBIT%' OR s."notes" ILIKE '%EDC%' OR s."notes" ILIKE '%KREDIT%' OR s."notes" ILIKE '%CREDIT%' OR fa."name" ILIKE '%DEBIT%' OR fa."name" ILIKE '%EDC%' OR (s."paymentReference" IS NOT NULL AND s."paymentReference" != '') OR
@@ -23795,17 +23808,21 @@ app.get('/api/sales/export', tenantMiddleware, async (req: Request, res: Respons
           )
         )`);
       } else if (pmUpper === 'QRIS') {
-        whereConditions.push(`(s."paymentMethod" = 'QRIS' OR s."notes" ILIKE '%QRIS%' OR fa."name" ILIKE '%QRIS%')`);
+        whereConditions.push(`((s."paymentMethod" = 'QRIS' OR s."notes" ILIKE '%QRIS%' OR fa."name" ILIKE '%QRIS%') AND NOT ${exportOnlineAivolaSql})`);
       } else if (pmUpper === 'EDC' || pmUpper === 'DEBIT' || pmUpper === 'CREDIT' || pmUpper === 'KREDIT') {
         whereConditions.push(`(
-          s."paymentMethod" = 'EDC' OR s."paymentMethod" ILIKE '%DEBIT%' OR s."paymentMethod" ILIKE '%EDC%' OR s."paymentMethod" ILIKE '%KREDIT%' OR s."paymentMethod" ILIKE '%CREDIT%' OR
-          s."notes" ILIKE '%DEBIT%' OR s."notes" ILIKE '%EDC%' OR s."notes" ILIKE '%KREDIT%' OR s."notes" ILIKE '%CREDIT%' OR
-          fa."name" ILIKE '%DEBIT%' OR fa."name" ILIKE '%EDC%' OR fa."name" ILIKE '%MANDIRI%' OR fa."name" ILIKE '%BCA%' OR
-          (s."paymentReference" IS NOT NULL AND s."paymentReference" != '')
+          (
+            s."paymentMethod" = 'EDC' OR s."paymentMethod" ILIKE '%DEBIT%' OR s."paymentMethod" ILIKE '%EDC%' OR s."paymentMethod" ILIKE '%KREDIT%' OR s."paymentMethod" ILIKE '%CREDIT%' OR
+            s."notes" ILIKE '%DEBIT%' OR s."notes" ILIKE '%EDC%' OR s."notes" ILIKE '%KREDIT%' OR s."notes" ILIKE '%CREDIT%' OR
+            fa."name" ILIKE '%DEBIT%' OR fa."name" ILIKE '%EDC%' OR fa."name" ILIKE '%MANDIRI%' OR fa."name" ILIKE '%BCA%' OR
+            (s."paymentReference" IS NOT NULL AND s."paymentReference" != '')
+          )
+          AND NOT ${exportOnlineAivolaSql}
         )`);
       } else if (pmUpper === 'TRANSFER') {
         whereConditions.push(`(
           (s."paymentMethod" = 'TRANSFER' OR s."notes" ILIKE '%TRANSFER%' OR fa."name" ILIKE '%TRANSFER%' OR fa."name" ILIKE '%BANK%' OR fa."name" ILIKE '%REK%')
+          AND NOT ${exportOnlineAivolaSql}
           AND NOT (s."paymentMethod" = 'QRIS' OR s."notes" ILIKE '%QRIS%' OR s."paymentMethod" = 'EDC' OR s."notes" ILIKE '%EDC%' OR s."notes" ILIKE '%DEBIT%')
         )`);
       } else {

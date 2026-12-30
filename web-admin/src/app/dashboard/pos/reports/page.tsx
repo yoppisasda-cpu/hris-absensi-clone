@@ -73,7 +73,7 @@ export default function POSReportsPage() {
     const [userRole, setUserRole] = useState<string>('');
 
     const getPaymentMethodInfo = (sale: any): {
-        method: 'TUNAI' | 'QRIS' | 'EDC' | 'TRANSFER';
+        method: 'TUNAI' | 'QRIS' | 'EDC' | 'TRANSFER' | 'ONLINE_AIVOLA';
         label: string;
         badgeClass: string;
     } => {
@@ -81,6 +81,21 @@ export default function POSReportsPage() {
         const pm = (sale.paymentMethod || '').toUpperCase();
         const acc = (sale.accountName || '').toUpperCase();
         const ref = (sale.paymentReference || sale.notes?.match(/\[Ref:\s*([^\]]+)\]/i)?.[1] || '').trim();
+
+        const isOnlineAivola =
+            notes.includes('[MIDTRANS]') ||
+            notes.includes('[XENDIT]') ||
+            Number(sale.platformFee || 0) > 0 ||
+            pm === 'ONLINE (AIVOLA)' ||
+            pm.includes('ONLINE PAYMENT');
+
+        if (isOnlineAivola) {
+            return {
+                method: 'ONLINE_AIVOLA',
+                label: 'ONLINE (AIVOLA)',
+                badgeClass: 'bg-purple-500/15 text-purple-300 border-purple-500/30'
+            };
+        }
 
         if (pm === 'QRIS' || pm.includes('QRIS') || notes.includes('QRIS') || acc.includes('QRIS')) {
             return {
@@ -344,7 +359,7 @@ export default function POSReportsPage() {
     const handleOpenEditRef = (sale: any) => {
         setEditingSale(sale);
         const info = getPaymentMethodInfo(sale);
-        setEditPaymentMethod(info.method);
+        setEditPaymentMethod(info.method === 'ONLINE_AIVOLA' ? 'QRIS' : info.method);
         setEditReferenceInput(sale.paymentReference || sale.notes?.match(/\[Ref:\s*([^\]]+)\]/i)?.[1] || "");
     };
 
@@ -838,21 +853,22 @@ export default function POSReportsPage() {
                             </select>
                         </div>
 
-                        {/* Payment Filter */}
-                        <div className="relative w-full sm:w-52 group">
-                            <CreditCard className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500 transition-colors pointer-events-none z-10" />
-                            <select
-                                value={paymentFilter}
-                                onChange={(e) => setPaymentFilter(e.target.value)}
-                                className="w-full appearance-none rounded-xl border border-slate-800 bg-slate-950/50 py-2.5 pl-10 pr-10 text-sm text-white focus:border-emerald-500/50 focus:outline-none transition-all font-bold cursor-pointer hover:bg-slate-800"
-                            >
-                                <option value="all">Semua Metode Bayar</option>
-                                <option value="TUNAI">TUNAI</option>
-                                <option value="QRIS">QRIS</option>
-                                <option value="EDC">EDC (DEBIT / KREDIT)</option>
-                                <option value="TRANSFER">TRANSFER BANK</option>
-                            </select>
-                        </div>
+                            {/* Payment Filter */}
+                            <div className="relative w-full sm:w-52 group">
+                                <CreditCard className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500 transition-colors pointer-events-none z-10" />
+                                <select
+                                    value={paymentFilter}
+                                    onChange={(e) => setPaymentFilter(e.target.value)}
+                                    className="w-full appearance-none rounded-xl border border-slate-800 bg-slate-950/50 py-2.5 pl-10 pr-10 text-sm text-white focus:border-emerald-500/50 focus:outline-none transition-all font-bold cursor-pointer hover:bg-slate-800"
+                                >
+                                    <option value="all">Semua Metode Bayar</option>
+                                    <option value="ONLINE_AIVOLA">ONLINE (AIVOLA)</option>
+                                    <option value="TUNAI">TUNAI</option>
+                                    <option value="QRIS">QRIS</option>
+                                    <option value="EDC">EDC (DEBIT / KREDIT)</option>
+                                    <option value="TRANSFER">TRANSFER BANK</option>
+                                </select>
+                            </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -909,7 +925,6 @@ export default function POSReportsPage() {
                                 className="bg-transparent border-none text-xs text-white font-bold focus:ring-0 cursor-pointer hover:text-emerald-400 transition-colors"
                             />
                         </div>
-                    </div>
                 </div>
 
                 {/* Table Section */}
@@ -975,7 +990,15 @@ export default function POSReportsPage() {
                                                     <div className={`w-fit px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase border ${pmInfo.badgeClass}`}>
                                                         {pmInfo.label}
                                                     </div>
-                                                    {ref ? (
+                                                    {ref && pmInfo.method === 'ONLINE_AIVOLA' ? (
+                                                        <div
+                                                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-purple-500/15 text-purple-300 border border-purple-500/30 text-[9px] font-mono font-bold tracking-wider w-fit mt-0.5 shadow-sm"
+                                                            title="Referensi Pembayaran Online Otomatis (Aivola / Midtrans)"
+                                                        >
+                                                            <CreditCard className="w-3 h-3 text-purple-400 shrink-0" />
+                                                            <span>REF ONLINE: {ref}</span>
+                                                        </div>
+                                                    ) : ref ? (
                                                         <button
                                                             type="button"
                                                             onClick={() => handleOpenEditRef(sale)}
@@ -1016,13 +1039,15 @@ export default function POSReportsPage() {
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap">
                                             <div className="flex items-center justify-center gap-2 transition-all">
-                                                <button 
-                                                    onClick={() => handleOpenEditRef(sale)}
-                                                    className="p-2 rounded-xl bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 border border-amber-500/20 transition-all shadow-xl active:scale-90"
-                                                    title="Input / Edit No. Referensi EDC"
-                                                >
-                                                    <CreditCard className="h-4 w-4" />
-                                                </button>
+                                                {pmInfo.method !== 'ONLINE_AIVOLA' && (
+                                                    <button 
+                                                        onClick={() => handleOpenEditRef(sale)}
+                                                        className="p-2 rounded-xl bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 border border-amber-500/20 transition-all shadow-xl active:scale-90"
+                                                        title="Input / Edit No. Referensi EDC"
+                                                    >
+                                                        <CreditCard className="h-4 w-4" />
+                                                    </button>
+                                                )}
                                                 <button 
                                                     onClick={() => handleViewInvoice(sale.id)}
                                                     className="p-2 rounded-xl bg-slate-950 text-slate-400 hover:text-white hover:bg-slate-800 border border-slate-800 transition-all shadow-xl active:scale-90"
