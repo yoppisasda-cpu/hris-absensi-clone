@@ -185,7 +185,7 @@ export const createMidtransSnapTransaction = async (params: {
         custom_field2: `Cabang: ${params.branch?.name || 'Pusat'}`.slice(0, 250),
         custom_field3: `C${params.tenantId}:B${params.branch?.id || 0}:FEE${platformFee}`,
         callbacks: {
-          finish: 'https://aivolago.vercel.app/'
+          finish: 'https://order.aivola.id/'
         }
       },
       {
