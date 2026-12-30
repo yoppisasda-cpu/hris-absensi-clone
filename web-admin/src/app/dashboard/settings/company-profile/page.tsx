@@ -1107,7 +1107,7 @@ export default function CompanyProfilePage() {
                                                             <div className={`p-3.5 rounded-xl border text-xs leading-relaxed ${ready ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-800'}`}>
                                                                 {aivolaReady ? (
                                                                     <span>
-                                                                        <b>✓ Midtrans Aivola aktif otomatis ({company?.midtransPlatformIsProduction ? 'Production / Live' : 'Sandbox'}).</b> Mitra tidak perlu daftar akun Midtrans sendiri — seluruh cabang langsung mendukung QRIS dinamis, VA Bank &amp; E-Wallet. Biaya Layanan Aplikasi <b>{feeLabel}</b> dibayar pelanggan, omzet mitra 100% utuh.
+                                                                        <b>✓ Midtrans Aivola aktif otomatis ({company?.midtransPlatformIsProduction ? 'Production / Live' : 'Sandbox'}).</b> Mitra tidak perlu daftar akun Midtrans sendiri — seluruh cabang langsung mendukung QRIS dinamis, VA Bank &amp; E-Wallet. Biaya Layanan Aplikasi <b>{feeLabel}</b> dibayar pelanggan; MDR standar QRIS (0,7%) dipotong saat pencairan dana (settlement) mitra.
                                                                     </span>
                                                                 ) : customReady ? (
                                                                     <span>

@@ -366,28 +366,40 @@ export const registerMidtransRoutes = (
         midtransAccountMode: string;
         txCount: number;
         grossPaidByCustomers: number;
+        merchantGrossSales: number;
+        estMdrQris: number;
         merchantNetPayout: number;
         aivolaPlatformFee: number;
-        estMdrQris: number;
+        estMdrOnFee: number;
         estAivolaNetProfit: number;
       }> = {};
 
       let grandTotalTx = 0;
       let grandTotalCustomerPaid = 0;
+      let grandTotalMerchantGross = 0;
+      let grandTotalMerchantMdr = 0;
       let grandTotalMerchantPayout = 0;
       let grandTotalPlatformFee = 0;
+      let grandTotalFeeMdr = 0;
 
       for (const s of sales) {
         const merchantAmt = Number(s.totalAmount || 0);
         const feeAmt = Number(s.platformFee || 0);
         const grossPaid = merchantAmt + feeAmt;
-        const estMdr = Math.round(grossPaid * 0.007);
+        // Opsi 2: MDR standar QRIS 0,7% ditanggung mitra (dipotong saat pencairan dana);
+        // Aivola hanya menanggung est. MDR 0,7% atas porsi Biaya Layanan Aplikasi (Rp 1.000 -> ~Rp 7).
+        const merchantMdr = Math.max(0, Math.round(merchantAmt * 0.007));
+        const merchantNet = Math.max(0, merchantAmt - merchantMdr);
+        const feeMdr = Math.max(0, Math.round(feeAmt * 0.007));
         const comp = companyMap.get(s.companyId);
 
         grandTotalTx += 1;
         grandTotalCustomerPaid += grossPaid;
-        grandTotalMerchantPayout += merchantAmt;
+        grandTotalMerchantGross += merchantAmt;
+        grandTotalMerchantMdr += merchantMdr;
+        grandTotalMerchantPayout += merchantNet;
         grandTotalPlatformFee += feeAmt;
+        grandTotalFeeMdr += feeMdr;
 
         if (!summaryByTenant[s.companyId]) {
           summaryByTenant[s.companyId] = {
@@ -396,30 +408,35 @@ export const registerMidtransRoutes = (
             midtransAccountMode: comp?.midtransAccountMode || 'AIVOLA',
             txCount: 0,
             grossPaidByCustomers: 0,
+            merchantGrossSales: 0,
+            estMdrQris: 0,
             merchantNetPayout: 0,
             aivolaPlatformFee: 0,
-            estMdrQris: 0,
+            estMdrOnFee: 0,
             estAivolaNetProfit: 0
           };
         }
         const row = summaryByTenant[s.companyId];
         row.txCount += 1;
         row.grossPaidByCustomers += grossPaid;
-        row.merchantNetPayout += merchantAmt;
+        row.merchantGrossSales += merchantAmt;
+        row.estMdrQris += merchantMdr;
+        row.merchantNetPayout += merchantNet;
         row.aivolaPlatformFee += feeAmt;
-        row.estMdrQris += estMdr;
-        row.estAivolaNetProfit = row.aivolaPlatformFee - row.estMdrQris;
+        row.estMdrOnFee += feeMdr;
+        row.estAivolaNetProfit = row.aivolaPlatformFee - row.estMdrOnFee;
       }
 
-      const totalEstMdr = Math.round(grandTotalCustomerPaid * 0.007);
       res.json({
         totals: {
           txCount: grandTotalTx,
           grossPaidByCustomers: grandTotalCustomerPaid,
+          merchantGrossSales: grandTotalMerchantGross,
+          estMdrQris: grandTotalMerchantMdr,
           merchantNetPayout: grandTotalMerchantPayout,
           aivolaPlatformFee: grandTotalPlatformFee,
-          estMdrQris: totalEstMdr,
-          estAivolaNetProfit: grandTotalPlatformFee - totalEstMdr
+          estMdrOnFee: grandTotalFeeMdr,
+          estAivolaNetProfit: grandTotalPlatformFee - grandTotalFeeMdr
         },
         tenants: Object.values(summaryByTenant),
         recentTransactions: sales.slice(0, 100)

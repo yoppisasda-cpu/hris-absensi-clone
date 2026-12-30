@@ -925,6 +925,7 @@ export default function POSReportsPage() {
                                 className="bg-transparent border-none text-xs text-white font-bold focus:ring-0 cursor-pointer hover:text-emerald-400 transition-colors"
                             />
                         </div>
+                    </div>
                 </div>
 
                 {/* Table Section */}

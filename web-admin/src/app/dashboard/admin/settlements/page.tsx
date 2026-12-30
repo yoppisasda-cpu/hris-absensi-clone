@@ -25,9 +25,11 @@ interface TenantSettlementRow {
     midtransAccountMode: string;
     txCount: number;
     grossPaidByCustomers: number;
+    merchantGrossSales: number;
+    estMdrQris: number;
     merchantNetPayout: number;
     aivolaPlatformFee: number;
-    estMdrQris: number;
+    estMdrOnFee: number;
     estAivolaNetProfit: number;
 }
 
@@ -48,9 +50,11 @@ interface SettlementResponse {
     totals: {
         txCount: number;
         grossPaidByCustomers: number;
+        merchantGrossSales: number;
+        estMdrQris: number;
         merchantNetPayout: number;
         aivolaPlatformFee: number;
-        estMdrQris: number;
+        estMdrOnFee: number;
         estAivolaNetProfit: number;
     };
     tenants: TenantSettlementRow[];
@@ -184,9 +188,11 @@ export default function AdminMidtransSettlementsPage() {
             "Mode Midtrans": t.midtransAccountMode,
             "Jumlah Transaksi": t.txCount,
             "Total Masuk Midtrans (Rp)": t.grossPaidByCustomers,
+            "Omzet Kotor Mitra (Rp)": t.merchantGrossSales ?? t.merchantNetPayout,
+            "Potongan MDR 0.7% (Rp)": t.estMdrQris,
             "Hak Pencairan Mitra (Rp)": t.merchantNetPayout,
             "Biaya Layanan Aivola (Rp)": t.aivolaPlatformFee,
-            "Est. MDR QRIS 0.7% (Rp)": t.estMdrQris,
+            "Est. MDR atas Fee (Rp)": t.estMdrOnFee ?? 0,
             "Est. Profit Bersih Aivola (Rp)": t.estAivolaNetProfit,
         }));
 
@@ -197,26 +203,36 @@ export default function AdminMidtransSettlementsPage() {
             "Mode Midtrans": "-",
             "Jumlah Transaksi": data.totals.txCount,
             "Total Masuk Midtrans (Rp)": data.totals.grossPaidByCustomers,
+            "Omzet Kotor Mitra (Rp)": data.totals.merchantGrossSales ?? data.totals.merchantNetPayout,
+            "Potongan MDR 0.7% (Rp)": data.totals.estMdrQris,
             "Hak Pencairan Mitra (Rp)": data.totals.merchantNetPayout,
             "Biaya Layanan Aivola (Rp)": data.totals.aivolaPlatformFee,
-            "Est. MDR QRIS 0.7% (Rp)": data.totals.estMdrQris,
+            "Est. MDR atas Fee (Rp)": data.totals.estMdrOnFee ?? 0,
             "Est. Profit Bersih Aivola (Rp)": data.totals.estAivolaNetProfit,
         });
 
         // Sheet 2: Detail Transaksi
-        const detailRows = filteredTransactions.map((tx, idx) => ({
-            No: idx + 1,
-            Tanggal: new Date(tx.date).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }),
-            "No. Invoice": tx.invoiceNumber,
-            "ID Tenant": tx.companyId,
-            "Nama Tenant": tenantNameMap.get(tx.companyId) || `Tenant #${tx.companyId}`,
-            Cabang: tx.branch?.name || "Pusat",
-            Metode: tx.paymentMethod,
-            "Ref Midtrans": tx.paymentReference || "-",
-            "Omzet Mitra (Rp)": Number(tx.totalAmount || 0),
-            "Biaya Layanan Aivola (Rp)": Number(tx.platformFee || 0),
-            "Total Dibayar Pelanggan (Rp)": Number(tx.totalAmount || 0) + Number(tx.platformFee || 0),
-        }));
+        const detailRows = filteredTransactions.map((tx, idx) => {
+            const omzet = Number(tx.totalAmount || 0);
+            const fee = Number(tx.platformFee || 0);
+            const mdr = Math.round(omzet * 0.007);
+            const netMitra = Math.max(0, omzet - mdr);
+            return {
+                No: idx + 1,
+                Tanggal: new Date(tx.date).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }),
+                "No. Invoice": tx.invoiceNumber,
+                "ID Tenant": tx.companyId,
+                "Nama Tenant": tenantNameMap.get(tx.companyId) || `Tenant #${tx.companyId}`,
+                Cabang: tx.branch?.name || "Pusat",
+                Metode: tx.paymentMethod,
+                "Ref Midtrans": tx.paymentReference || "-",
+                "Omzet Kotor Mitra (Rp)": omzet,
+                "Potongan MDR 0.7% (Rp)": mdr,
+                "Net Pencairan Mitra (Rp)": netMitra,
+                "Biaya Layanan Aivola (Rp)": fee,
+                "Total Dibayar Pelanggan (Rp)": omzet + fee,
+            };
+        });
 
         const wb = XLSX.utils.book_new();
         const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
@@ -227,9 +243,11 @@ export default function AdminMidtransSettlementsPage() {
             { wch: 14 },
             { wch: 16 },
             { wch: 24 },
-            { wch: 24 },
-            { wch: 24 },
             { wch: 22 },
+            { wch: 22 },
+            { wch: 24 },
+            { wch: 24 },
+            { wch: 20 },
             { wch: 26 },
         ];
         XLSX.utils.book_append_sheet(wb, wsSummary, "Rekap Pencairan Mitra");
@@ -244,7 +262,9 @@ export default function AdminMidtransSettlementsPage() {
             { wch: 18 },
             { wch: 12 },
             { wch: 28 },
-            { wch: 18 },
+            { wch: 22 },
+            { wch: 20 },
+            { wch: 22 },
             { wch: 22 },
             { wch: 24 },
         ];
@@ -267,7 +287,7 @@ export default function AdminMidtransSettlementsPage() {
                             Rekap Settlement Midtrans &amp; Revenue Aivola
                         </h1>
                         <p className="text-sm text-slate-400 mt-1">
-                            Rincian pencairan dana per tenant (omzet mitra) terpisah dari pendapatan Biaya Layanan Aplikasi Aivola.
+                            Rincian pencairan dana per tenant (omzet mitra dikurangi MDR standar QRIS 0,7%) terpisah dari pendapatan Biaya Layanan Aplikasi Aivola.
                         </p>
                     </div>
 
@@ -419,7 +439,9 @@ export default function AdminMidtransSettlementsPage() {
                                 <div className="text-xl font-black text-emerald-300 mt-2">
                                     {formatRupiah(data?.totals.merchantNetPayout ?? 0)}
                                 </div>
-                                <p className="text-[11px] text-emerald-400/80 mt-1">Nominal ditransfer ke tenant</p>
+                                <p className="text-[11px] text-emerald-400/80 mt-1">
+                                    Omzet {formatRupiah(data?.totals.merchantGrossSales ?? data?.totals.merchantNetPayout ?? 0)} − MDR 0,7% ({formatRupiah(data?.totals.estMdrQris ?? 0)})
+                                </p>
                             </div>
 
                             <div className="rounded-2xl bg-indigo-950/50 border border-indigo-500/30 p-4">
@@ -435,7 +457,7 @@ export default function AdminMidtransSettlementsPage() {
 
                             <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-4">
                                 <div className="flex items-center justify-between text-xs text-slate-400 font-semibold">
-                                    <span>Est. Profit Bersih</span>
+                                    <span>Est. Profit Bersih Aivola</span>
                                     <TrendingUp className="h-4 w-4 text-amber-400" />
                                 </div>
                                 <div
@@ -448,7 +470,7 @@ export default function AdminMidtransSettlementsPage() {
                                     {formatRupiah(data?.totals.estAivolaNetProfit ?? 0)}
                                 </div>
                                 <p className="text-[11px] text-slate-500 mt-1">
-                                    Est. MDR ~0,7%: {formatRupiah(data?.totals.estMdrQris ?? 0)}
+                                    Setelah est. MDR atas fee: {formatRupiah(data?.totals.estMdrOnFee ?? 0)}
                                 </p>
                             </div>
                         </div>
@@ -477,22 +499,23 @@ export default function AdminMidtransSettlementsPage() {
                                             <th className="px-4 py-3">Mode</th>
                                             <th className="px-4 py-3 text-right">Trx</th>
                                             <th className="px-4 py-3 text-right">Masuk Midtrans</th>
+                                            <th className="px-4 py-3 text-right">Omzet Mitra</th>
+                                            <th className="px-4 py-3 text-right text-rose-400">MDR 0,7%</th>
                                             <th className="px-4 py-3 text-right text-emerald-400">Hak Pencairan Mitra</th>
                                             <th className="px-4 py-3 text-right text-indigo-400">Fee Aivola</th>
-                                            <th className="px-4 py-3 text-right">Est. MDR (0,7%)</th>
-                                            <th className="px-4 py-3 text-right">Est. Net Aivola</th>
+                                            <th className="px-4 py-3 text-right text-amber-300">Est. Net Aivola</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-800/70 text-xs">
                                         {loading ? (
                                             <tr>
-                                                <td colSpan={8} className="px-4 py-10 text-center text-slate-400">
+                                                <td colSpan={9} className="px-4 py-10 text-center text-slate-400">
                                                     Memuat data settlement Midtrans...
                                                 </td>
                                             </tr>
                                         ) : !data || data.tenants.length === 0 ? (
                                             <tr>
-                                                <td colSpan={8} className="px-4 py-10 text-center text-slate-400">
+                                                <td colSpan={9} className="px-4 py-10 text-center text-slate-400">
                                                     Belum ada transaksi Midtrans lunas pada periode ini.
                                                 </td>
                                             </tr>
@@ -537,14 +560,17 @@ export default function AdminMidtransSettlementsPage() {
                                                     <td className="px-4 py-3.5 text-right text-slate-300 font-medium">
                                                         {formatRupiah(row.grossPaidByCustomers)}
                                                     </td>
+                                                    <td className="px-4 py-3.5 text-right text-slate-200 font-semibold">
+                                                        {formatRupiah(row.merchantGrossSales ?? row.merchantNetPayout)}
+                                                    </td>
+                                                    <td className="px-4 py-3.5 text-right text-rose-400 font-semibold">
+                                                        -{formatRupiah(row.estMdrQris)}
+                                                    </td>
                                                     <td className="px-4 py-3.5 text-right font-black text-emerald-400">
                                                         {formatRupiah(row.merchantNetPayout)}
                                                     </td>
                                                     <td className="px-4 py-3.5 text-right font-bold text-indigo-300">
                                                         {formatRupiah(row.aivolaPlatformFee)}
-                                                    </td>
-                                                    <td className="px-4 py-3.5 text-right text-slate-400">
-                                                        {formatRupiah(row.estMdrQris)}
                                                     </td>
                                                     <td
                                                         className={`px-4 py-3.5 text-right font-bold ${
@@ -571,16 +597,25 @@ export default function AdminMidtransSettlementsPage() {
                                                 <td className="px-4 py-3.5 text-right">
                                                     {formatRupiah(data.totals.grossPaidByCustomers)}
                                                 </td>
+                                                <td className="px-4 py-3.5 text-right text-slate-200">
+                                                    {formatRupiah(data.totals.merchantGrossSales ?? data.totals.merchantNetPayout)}
+                                                </td>
+                                                <td className="px-4 py-3.5 text-right text-rose-400">
+                                                    -{formatRupiah(data.totals.estMdrQris)}
+                                                </td>
                                                 <td className="px-4 py-3.5 text-right text-emerald-400">
                                                     {formatRupiah(data.totals.merchantNetPayout)}
                                                 </td>
                                                 <td className="px-4 py-3.5 text-right text-indigo-300">
                                                     {formatRupiah(data.totals.aivolaPlatformFee)}
                                                 </td>
-                                                <td className="px-4 py-3.5 text-right text-slate-300">
-                                                    {formatRupiah(data.totals.estMdrQris)}
-                                                </td>
-                                                <td className="px-4 py-3.5 text-right text-amber-300">
+                                                <td
+                                                    className={`px-4 py-3.5 text-right ${
+                                                        data.totals.estAivolaNetProfit >= 0
+                                                            ? "text-amber-300"
+                                                            : "text-rose-400"
+                                                    }`}
+                                                >
                                                     {formatRupiah(data.totals.estAivolaNetProfit)}
                                                 </td>
                                             </tr>
@@ -623,6 +658,8 @@ export default function AdminMidtransSettlementsPage() {
                                             <th className="px-4 py-3">Metode</th>
                                             <th className="px-4 py-3">Ref Midtrans</th>
                                             <th className="px-4 py-3 text-right">Omzet Mitra</th>
+                                            <th className="px-4 py-3 text-right text-rose-400">MDR 0,7%</th>
+                                            <th className="px-4 py-3 text-right text-emerald-400">Net Mitra</th>
                                             <th className="px-4 py-3 text-right">Fee Aivola</th>
                                             <th className="px-4 py-3 text-right">Total Pelanggan</th>
                                         </tr>
@@ -630,19 +667,23 @@ export default function AdminMidtransSettlementsPage() {
                                     <tbody className="divide-y divide-slate-800/70 text-xs">
                                         {loading ? (
                                             <tr>
-                                                <td colSpan={8} className="px-4 py-8 text-center text-slate-400">
+                                                <td colSpan={10} className="px-4 py-8 text-center text-slate-400">
                                                     Memuat rincian transaksi...
                                                 </td>
                                             </tr>
                                         ) : filteredTransactions.length === 0 ? (
                                             <tr>
-                                                <td colSpan={8} className="px-4 py-8 text-center text-slate-400">
+                                                <td colSpan={10} className="px-4 py-8 text-center text-slate-400">
                                                     Tidak ada transaksi yang cocok.
                                                 </td>
                                             </tr>
                                         ) : (
                                             filteredTransactions.map((tx) => {
-                                                const gross = Number(tx.totalAmount || 0) + Number(tx.platformFee || 0);
+                                                const omzet = Number(tx.totalAmount || 0);
+                                                const fee = Number(tx.platformFee || 0);
+                                                const mdr = Math.round(omzet * 0.007);
+                                                const netMitra = Math.max(0, omzet - mdr);
+                                                const gross = omzet + fee;
                                                 return (
                                                     <tr key={tx.id} className="hover:bg-slate-800/40">
                                                         <td className="px-4 py-3 text-slate-300 whitespace-nowrap">
@@ -675,11 +716,17 @@ export default function AdminMidtransSettlementsPage() {
                                                         <td className="px-4 py-3 font-mono text-[11px] text-slate-400 max-w-[180px] truncate">
                                                             {tx.paymentReference || "-"}
                                                         </td>
+                                                        <td className="px-4 py-3 text-right font-semibold text-slate-200 whitespace-nowrap">
+                                                            {formatRupiah(omzet)}
+                                                        </td>
+                                                        <td className="px-4 py-3 text-right font-semibold text-rose-400 whitespace-nowrap">
+                                                            -{formatRupiah(mdr)}
+                                                        </td>
                                                         <td className="px-4 py-3 text-right font-bold text-emerald-400 whitespace-nowrap">
-                                                            {formatRupiah(tx.totalAmount)}
+                                                            {formatRupiah(netMitra)}
                                                         </td>
                                                         <td className="px-4 py-3 text-right font-semibold text-indigo-300 whitespace-nowrap">
-                                                            {formatRupiah(tx.platformFee)}
+                                                            {formatRupiah(fee)}
                                                         </td>
                                                         <td className="px-4 py-3 text-right font-bold text-white whitespace-nowrap">
                                                             {formatRupiah(gross)}
