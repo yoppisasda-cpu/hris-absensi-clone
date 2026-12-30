@@ -378,6 +378,9 @@ class ApiService {
   static Future<List<dynamic>> fetchOrders() async {
     try {
       final token = await getToken();
+      if (token == null || token.isEmpty || token == "null" || token == "undefined") {
+        return [];
+      }
       final response = await http.get(
         Uri.parse("$baseUrl/sales/my-orders"),
         headers: {

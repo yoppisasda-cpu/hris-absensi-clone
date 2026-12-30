@@ -7,8 +7,10 @@ import 'package:intl/intl.dart';
 import '../providers/cart_provider.dart';
 import '../providers/branch_provider.dart';
 import '../providers/branding_provider.dart';
+import '../providers/order_provider.dart';
 import '../services/api_service.dart';
 import '../models/voucher.dart';
+import '../models/order.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 class CurrencyFormat {
@@ -861,14 +863,49 @@ class _CartScreenState extends State<CartScreen> {
     Navigator.pop(context); // Close loading
 
     if (response['success'] == true) {
-      cartProvider.clearCart();
-      final invoiceUrl = response['invoiceUrl'];
+      final invoiceUrl = response['invoiceUrl']?.toString();
       final invoiceNumber = response['invoiceNumber']?.toString();
-      if (invoiceUrl != null && invoiceUrl.toString().isNotEmpty) {
+      final appliedFee = (response['platformFee'] as num?)?.toDouble() ?? 0.0;
+
+      // Simpan riwayat pesanan di perangkat (berguna untuk Tamu QR Meja tanpa login)
+      if (invoiceNumber != null && invoiceNumber.isNotEmpty) {
+        final orderItemsSnapshot = cartProvider.items.values
+            .map((ci) => OrderItem(
+                  id: ci.product.id,
+                  productName: ci.product.name,
+                  quantity: ci.quantity,
+                  price: ci.product.price,
+                  total: ci.product.price * ci.quantity,
+                  notes: ci.notes.trim().isNotEmpty ? ci.notes.trim() : null,
+                ))
+            .toList();
+        await Provider.of<OrderProvider>(context, listen: false).saveGuestOrder(
+          Order(
+            id: 0,
+            companyId: brandingProvider.selectedMerchantId,
+            invoiceNumber: invoiceNumber,
+            date: DateTime.now(),
+            totalAmount: cartProvider.totalAmount,
+            platformFee: appliedFee,
+            status: 'PENDING',
+            branchName: branchProvider.selectedBranch?.name,
+            saleType: finalOrderType == "Pre-Order" ? "PRE_ORDER" : "ONLINE",
+            paymentMethod: _paymentMethod,
+            invoiceUrl: (invoiceUrl != null && invoiceUrl.isNotEmpty) ? invoiceUrl : null,
+            voucherCode: cartProvider.selectedVoucher?.code,
+            voucherDiscountAmount: cartProvider.discountAmount,
+            isGuestLocal: true,
+            items: orderItemsSnapshot,
+          ),
+        );
+      }
+
+      cartProvider.clearCart();
+      if (invoiceUrl != null && invoiceUrl.isNotEmpty) {
         // Pelanggan diarahkan ke halaman Pembayaran Online (Midtrans Snap) dengan auto-cek status
         _showOnlinePaymentDialog(
           primaryColor,
-          invoiceUrl.toString(),
+          invoiceUrl,
           invoiceNumber: invoiceNumber,
           companyId: brandingProvider.selectedMerchantId!,
         );
@@ -1378,6 +1415,13 @@ class _OnlinePaymentStatusDialogState extends State<_OnlinePaymentStatusDialog> 
 
     if (paid) {
       _pollTimer?.cancel();
+      if (widget.invoiceNumber != null && widget.invoiceNumber!.isNotEmpty) {
+        Provider.of<OrderProvider>(context, listen: false).updateLocalOrderStatus(
+          widget.invoiceNumber!,
+          'PAID',
+          paymentMethod: res['paymentMethod']?.toString(),
+        );
+      }
       setState(() {
         _isChecking = false;
         _isPaid = true;
@@ -1385,6 +1429,12 @@ class _OnlinePaymentStatusDialogState extends State<_OnlinePaymentStatusDialog> 
       });
     } else if (cancelled) {
       _pollTimer?.cancel();
+      if (widget.invoiceNumber != null && widget.invoiceNumber!.isNotEmpty) {
+        Provider.of<OrderProvider>(context, listen: false).updateLocalOrderStatus(
+          widget.invoiceNumber!,
+          'CANCELLED',
+        );
+      }
       setState(() {
         _isChecking = false;
         _isCancelled = true;

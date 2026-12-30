@@ -8,6 +8,7 @@ import '../providers/product_provider.dart';
 import '../models/product.dart';
 import '../providers/cart_provider.dart';
 import '../providers/branch_provider.dart';
+import '../providers/order_provider.dart';
 import 'product_detail_screen.dart';
 import 'cart_screen.dart';
 import 'order_history_screen.dart';
@@ -77,6 +78,9 @@ class _HomeScreenState extends State<HomeScreen> {
       final brandingProvider = Provider.of<BrandingProvider>(context, listen: false);
       final branchProvider = Provider.of<BranchProvider>(context, listen: false);
       final productProvider = Provider.of<ProductProvider>(context, listen: false);
+      Provider.of<OrderProvider>(context, listen: false).loadLocalGuestOrders(
+        companyId: brandingProvider.selectedMerchantId,
+      );
       
       if (productProvider.selectedCompanyId == null && brandingProvider.selectedMerchantId != null) {
         productProvider.setCompany(brandingProvider.selectedMerchantId!);
@@ -198,6 +202,36 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
         actions: [
+          Consumer<OrderProvider>(
+            builder: (context, orderProvider, _) {
+              final activeCount = orderProvider.activeOrderCountFor(brandingProvider.selectedMerchantId);
+              return Stack(
+                alignment: Alignment.center,
+                children: [
+                  IconButton(
+                    icon: Icon(Icons.receipt_long_rounded, color: Colors.white),
+                    tooltip: "Riwayat Pesanan",
+                    onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (context) => OrderHistoryScreen())),
+                  ),
+                  if (activeCount > 0)
+                    Positioned(
+                      right: 8,
+                      top: 8,
+                      child: Container(
+                        padding: EdgeInsets.all(2),
+                        decoration: BoxDecoration(color: Colors.greenAccent.shade700, borderRadius: BorderRadius.circular(10)),
+                        constraints: BoxConstraints(minWidth: 16, minHeight: 16),
+                        child: Text(
+                          "$activeCount",
+                          style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
           Stack(
             alignment: Alignment.center,
             children: [
@@ -211,7 +245,10 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           Padding(
             padding: const EdgeInsets.only(right: 15.0),
-            child: CircleAvatar(backgroundColor: primaryColor.withOpacity(0.2), child: Icon(Icons.person_outline, color: primaryColor, size: 20)),
+            child: GestureDetector(
+              onTap: () => setState(() => _currentIndex = 2),
+              child: CircleAvatar(backgroundColor: primaryColor.withOpacity(0.2), child: Icon(Icons.person_outline, color: primaryColor, size: 20)),
+            ),
           )
         ],
       ),

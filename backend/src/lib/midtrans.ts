@@ -842,6 +842,17 @@ export const registerMidtransRoutes = (
         });
       }
 
+      // Pesanan non-Midtrans (misal Bayar di Kasir / QRIS Statis) -> langsung kembalikan status DB aktual
+      if (!String(sale.notes || '').includes('[MIDTRANS]')) {
+        return res.json({
+          paid: false,
+          cancelled: false,
+          status: sale.status,
+          invoiceNumber: sale.invoiceNumber,
+          paymentMethod: sale.paymentMethod
+        });
+      }
+
       // Masih PENDING -> cek real-time ke Midtrans Core API
       const company = await prisma.company.findUnique({
         where: { id: sale.companyId },
@@ -882,7 +893,7 @@ export const registerMidtransRoutes = (
         return res.json({
           paid: false,
           cancelled: false,
-          status: 'PENDING',
+          status: sale.status,
           midtransStatus: 'not_started',
           invoiceNumber: sale.invoiceNumber
         });
@@ -1127,7 +1138,7 @@ export const registerMidtransRoutes = (
       return res.json({
         paid: false,
         cancelled: false,
-        status: 'PENDING',
+        status: sale.status,
         midtransStatus: txStatus || 'pending',
         invoiceNumber: sale.invoiceNumber
       });

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../providers/order_provider.dart';
 import '../providers/branding_provider.dart';
 import '../models/order.dart';
@@ -28,7 +29,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      Provider.of<OrderProvider>(context, listen: false).loadOrders();
+      final merchantId = Provider.of<BrandingProvider>(context, listen: false).selectedMerchantId;
+      Provider.of<OrderProvider>(context, listen: false).loadOrders(companyId: merchantId);
     });
   }
 
@@ -37,6 +39,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     final orderProvider = Provider.of<OrderProvider>(context);
     final brandingProvider = Provider.of<BrandingProvider>(context);
     final primaryColor = brandingProvider.primaryColor;
+    final merchantId = brandingProvider.selectedMerchantId;
 
     return Scaffold(
       backgroundColor: brandingProvider.secondaryColor,
@@ -45,13 +48,20 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
         elevation: 0,
         title: Text("Riwayat Pesanan", style: GoogleFonts.outfit(fontWeight: FontWeight.bold, color: Colors.white)),
         centerTitle: true,
+        actions: [
+          IconButton(
+            icon: Icon(Icons.refresh_rounded, color: Colors.white),
+            tooltip: "Perbarui Status",
+            onPressed: orderProvider.isLoading ? null : () => orderProvider.loadOrders(companyId: merchantId),
+          ),
+        ],
       ),
       body: orderProvider.isLoading
           ? Center(child: CircularProgressIndicator(color: primaryColor))
           : orderProvider.orders.isEmpty
-              ? _buildEmptyState(orderProvider)
+              ? _buildEmptyState(orderProvider, merchantId)
               : RefreshIndicator(
-                  onRefresh: () => orderProvider.loadOrders(),
+                  onRefresh: () => orderProvider.loadOrders(companyId: merchantId),
                   child: ListView.builder(
                     padding: EdgeInsets.all(20),
                     itemCount: orderProvider.orders.length,
@@ -63,7 +73,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     );
   }
 
-  Widget _buildEmptyState(OrderProvider orderProvider) {
+  Widget _buildEmptyState(OrderProvider orderProvider, int? merchantId) {
     return Center(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -75,7 +85,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
           Text("Yuk, pesan menu lezat favoritmu sekarang!", style: TextStyle(color: Color(0xFF64748B))),
           SizedBox(height: 30),
           ElevatedButton.icon(
-            onPressed: () => orderProvider.loadOrders(),
+            onPressed: () => orderProvider.loadOrders(companyId: merchantId),
             icon: Icon(Icons.refresh, color: Colors.white),
             label: Text("Muat Ulang", style: TextStyle(color: Colors.white)),
             style: ElevatedButton.styleFrom(backgroundColor: Colors.blueAccent, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
@@ -85,9 +95,73 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     );
   }
 
+  String _statusLabel(String status) {
+    switch (status.toUpperCase()) {
+      case 'PAID':
+        return 'SUDAH DIBAYAR';
+      case 'PROCESSING':
+        return 'SEDANG DIPROSES';
+      case 'READY':
+        return 'SIAP DIAMBIL';
+      case 'COMPLETED':
+        return 'SELESAI';
+      case 'CANCELLED':
+      case 'VOID':
+        return 'DIBATALKAN';
+      case 'PENDING':
+        return 'MENUNGGU';
+      default:
+        return status.toUpperCase();
+    }
+  }
+
+  Color _statusColor(String status) {
+    switch (status.toUpperCase()) {
+      case 'PAID':
+      case 'COMPLETED':
+        return Colors.greenAccent;
+      case 'PROCESSING':
+        return Colors.lightBlueAccent;
+      case 'READY':
+        return Colors.purpleAccent;
+      case 'CANCELLED':
+      case 'VOID':
+        return Colors.redAccent;
+      default:
+        return Colors.orangeAccent;
+    }
+  }
+
+  Future<void> _openPaymentUrl(String url) async {
+    final uri = Uri.parse(url);
+    bool launched = false;
+    try {
+      launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      launched = false;
+    }
+    if (!launched) {
+      try {
+        launched = await launchUrl(uri, mode: LaunchMode.platformDefault);
+      } catch (_) {
+        launched = false;
+      }
+    }
+    if (!launched && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Tidak dapat membuka halaman pembayaran."),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    }
+  }
+
   Widget _buildOrderCard(Order order) {
     final brandingProvider = Provider.of<BrandingProvider>(context);
     final primaryColor = brandingProvider.primaryColor;
+    final badgeColor = _statusColor(order.status);
+    final grandTotal = order.totalAmount + order.platformFee;
 
     return Container(
       margin: EdgeInsets.only(bottom: 15),
@@ -103,16 +177,23 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(order.invoiceNumber, style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+              Expanded(
+                child: Text(
+                  order.invoiceNumber,
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              SizedBox(width: 8),
               Container(
                 padding: EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  color: (order.status == 'PAID' ? Colors.greenAccent : Colors.orangeAccent).withOpacity(0.1),
+                  color: badgeColor.withOpacity(0.12),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(
-                  order.status, 
-                  style: TextStyle(color: order.status == 'PAID' ? Colors.greenAccent : Colors.orangeAccent, fontSize: 10, fontWeight: FontWeight.bold)
+                  _statusLabel(order.status),
+                  style: TextStyle(color: badgeColor, fontSize: 10, fontWeight: FontWeight.bold),
                 ),
               ),
             ],
@@ -194,17 +275,39 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
                 children: [
                   Text("Outlet", style: TextStyle(color: Color(0xFF64748B), fontSize: 11)),
                   Text(order.branchName ?? "Utama", style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
+                  if (order.platformFee > 0)
+                    Text(
+                      "Termasuk biaya layanan ${CurrencyFormat.convertToIdr(order.platformFee, 0)}",
+                      style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10),
+                    ),
                 ],
               ),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Text("Total Pembayaran", style: TextStyle(color: Color(0xFF64748B), fontSize: 11)),
-                  Text(CurrencyFormat.convertToIdr(order.totalAmount, 0), style: GoogleFonts.outfit(color: primaryColor, fontSize: 18, fontWeight: FontWeight.bold)),
+                  Text(CurrencyFormat.convertToIdr(grandTotal, 0), style: GoogleFonts.outfit(color: primaryColor, fontSize: 18, fontWeight: FontWeight.bold)),
                 ],
               ),
             ],
-          )
+          ),
+          if (order.status.toUpperCase() == 'PENDING' && order.invoiceUrl != null && order.invoiceUrl!.isNotEmpty) ...[
+            SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              height: 40,
+              child: ElevatedButton.icon(
+                onPressed: () => _openPaymentUrl(order.invoiceUrl!),
+                icon: Icon(Icons.payment_rounded, color: Colors.white, size: 16),
+                label: Text("LANJUTKAN PEMBAYARAN", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: primaryColor,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  elevation: 0,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
