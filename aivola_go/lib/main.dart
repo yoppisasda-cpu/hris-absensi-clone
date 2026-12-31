@@ -49,12 +49,13 @@ class MyApp extends StatelessWidget {
       scrollBehavior: const AppScrollBehavior(),
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.blueAccent,
-          brightness: Brightness.dark,
+          seedColor: const Color(0xFF2563EB),
+          brightness: Brightness.light,
         ),
+        scaffoldBackgroundColor: const Color(0xFFF8FAFC),
         useMaterial3: true,
         textTheme: GoogleFonts.outfitTextTheme(
-          Theme.of(context).textTheme,
+          ThemeData.light().textTheme,
         ),
       ),
       onGenerateRoute: (settings) {

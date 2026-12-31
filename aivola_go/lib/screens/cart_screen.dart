@@ -179,65 +179,81 @@ class _CartScreenState extends State<CartScreen> {
     final paymentInstructions = brandingProvider.paymentInstructions;
     
     return Scaffold(
-      backgroundColor: brandingProvider.secondaryColor,
+      backgroundColor: const Color(0xFFF8FAFC),
       appBar: AppBar(
-        backgroundColor: Colors.transparent,
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
         elevation: 0,
-        title: Text("Checkout", style: GoogleFonts.outfit(fontWeight: FontWeight.bold, color: Colors.white)),
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(1),
+          child: Divider(height: 1, thickness: 1, color: Color(0xFFE2E8F0)),
+        ),
+        title: Text("Checkout", style: GoogleFonts.outfit(fontWeight: FontWeight.bold, color: const Color(0xFF0F172A))),
+        centerTitle: true,
         leading: IconButton(
-          icon: Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white),
+          icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Color(0xFF0F172A), size: 20),
           onPressed: () => Navigator.pop(context),
         ),
       ),
       body: cartProvider.items.isEmpty
-          ? _buildEmptyState(context)
-          : Column(
-              children: [
-                Expanded(
-                  child: ListView(
-                    padding: EdgeInsets.all(20),
-                    children: [
-                      _buildSectionTitle("Pesanan Anda"),
-                      ...cartProvider.items.values.map((item) => _buildCartItem(item, cartProvider, primaryColor)).toList(),
-                      SizedBox(height: 20),
-                      if (brandingProvider.allowOnlineOrder || brandingProvider.allowPreOrder) ...[
-                        _buildSectionTitle("Jenis Pesanan"),
-                        _buildOrderTypeOptions(primaryColor, brandingProvider),
-                        SizedBox(height: 20),
-                      ],
-                      _buildSectionTitle("Metode Pengambilan"),
-                      _buildDeliveryOptions(brandingProvider, primaryColor),
-                      SizedBox(height: 15),
-                      _buildNotesField(primaryColor),
-                      SizedBox(height: 25),
-                      _buildPointsRedemption(cartProvider, primaryColor),
-                      SizedBox(height: 25),
-                      _buildVoucherSelector(cartProvider, brandingProvider, primaryColor),
-                      SizedBox(height: 25),
-                      _buildSectionTitle("Metode Pembayaran"),
-                      _buildPaymentOptions(brandingProvider, primaryColor, qrisUrl, paymentInstructions, bankAccounts),
-                    ],
-                  ),
+          ? _buildEmptyState(context, primaryColor)
+          : Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 800),
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: ListView(
+                        padding: const EdgeInsets.all(20),
+                        children: [
+                          _buildSectionTitle("Pesanan Anda"),
+                          ...cartProvider.items.values.map((item) => _buildCartItem(item, cartProvider, primaryColor)).toList(),
+                          const SizedBox(height: 20),
+                          if (brandingProvider.allowOnlineOrder || brandingProvider.allowPreOrder) ...[
+                            _buildSectionTitle("Jenis Pesanan"),
+                            _buildOrderTypeOptions(primaryColor, brandingProvider),
+                            const SizedBox(height: 20),
+                          ],
+                          _buildSectionTitle("Metode Pengambilan"),
+                          _buildDeliveryOptions(brandingProvider, primaryColor),
+                          const SizedBox(height: 15),
+                          _buildNotesField(primaryColor),
+                          const SizedBox(height: 24),
+                          _buildPointsRedemption(cartProvider, primaryColor),
+                          const SizedBox(height: 24),
+                          _buildVoucherSelector(cartProvider, brandingProvider, primaryColor),
+                          const SizedBox(height: 24),
+                          _buildSectionTitle("Metode Pembayaran"),
+                          _buildPaymentOptions(brandingProvider, primaryColor, qrisUrl, paymentInstructions, bankAccounts),
+                        ],
+                      ),
+                    ),
+                    _buildSummaryPanel(cartProvider, brandingProvider, primaryColor),
+                  ],
                 ),
-                _buildSummaryPanel(cartProvider, brandingProvider, primaryColor),
-              ],
+              ),
             ),
     );
   }
 
-  Widget _buildEmptyState(BuildContext context) {
+  Widget _buildEmptyState(BuildContext context, Color primaryColor) {
     return Center(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.shopping_cart_outlined, size: 80, color: Color(0xFF94A3B8).withOpacity(0.3)),
-          SizedBox(height: 20),
-          Text("Keranjang belanja kosong", style: TextStyle(color: Color(0xFF94A3B8), fontSize: 16)),
-          SizedBox(height: 30),
+          const Icon(Icons.shopping_cart_outlined, size: 80, color: Color(0xFFCBD5E1)),
+          const SizedBox(height: 16),
+          const Text("Keranjang belanja kosong", style: TextStyle(color: Color(0xFF475569), fontSize: 16, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 24),
           ElevatedButton(
             onPressed: () => Navigator.pop(context),
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.blueAccent, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-            child: Text("Cari Menu Sekarang", style: TextStyle(color: Colors.white)),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: primaryColor,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            child: const Text("Cari Menu Sekarang", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
           )
         ],
       ),
@@ -247,7 +263,7 @@ class _CartScreenState extends State<CartScreen> {
   Widget _buildSectionTitle(String title) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
-      child: Text(title, style: GoogleFonts.outfit(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+      child: Text(title, style: GoogleFonts.outfit(color: const Color(0xFF0F172A), fontSize: 16, fontWeight: FontWeight.bold)),
     );
   }
 
@@ -256,17 +272,17 @@ class _CartScreenState extends State<CartScreen> {
     showDialog(
       context: context,
       builder: (dialogCtx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text("Catatan Menu", style: GoogleFonts.outfit(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 17)),
-            SizedBox(height: 2),
+            Text("Catatan Menu", style: GoogleFonts.outfit(color: const Color(0xFF0F172A), fontWeight: FontWeight.bold, fontSize: 17)),
+            const SizedBox(height: 2),
             Text(
               item.product.name,
-              style: TextStyle(color: Colors.white70, fontSize: 12),
+              style: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -276,14 +292,16 @@ class _CartScreenState extends State<CartScreen> {
           controller: controller,
           autofocus: true,
           maxLength: 120,
-          style: const TextStyle(color: Colors.white, fontSize: 14),
+          style: const TextStyle(color: Color(0xFF0F172A), fontSize: 14),
           decoration: InputDecoration(
             hintText: "Contoh: tidak pedas, es sedikit, bungkus pisah...",
-            hintStyle: const TextStyle(color: Colors.white38, fontSize: 13),
-            counterStyle: const TextStyle(color: Colors.white38, fontSize: 11),
+            hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+            counterStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
             filled: true,
-            fillColor: Colors.white.withOpacity(0.08),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            fillColor: const Color(0xFFF8FAFC),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFE2E8F0))),
+            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFE2E8F0))),
+            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: primaryColor, width: 1.5)),
           ),
         ),
         actions: [
@@ -293,18 +311,18 @@ class _CartScreenState extends State<CartScreen> {
                 cartProvider.updateItemNote(item.cartKey, '');
                 Navigator.pop(dialogCtx);
               },
-              child: const Text("Hapus", style: TextStyle(color: Colors.redAccent)),
+              child: const Text("Hapus", style: TextStyle(color: Color(0xFFDC2626))),
             ),
           TextButton(
             onPressed: () => Navigator.pop(dialogCtx),
-            child: const Text("Batal", style: TextStyle(color: Colors.white54)),
+            child: const Text("Batal", style: TextStyle(color: Color(0xFF64748B))),
           ),
           ElevatedButton(
             onPressed: () {
               cartProvider.updateItemNote(item.cartKey, controller.text.trim());
               Navigator.pop(dialogCtx);
             },
-            style: ElevatedButton.styleFrom(backgroundColor: primaryColor),
+            style: ElevatedButton.styleFrom(backgroundColor: primaryColor, elevation: 0),
             child: const Text("Simpan", style: TextStyle(color: Colors.white)),
           ),
         ],
@@ -315,12 +333,15 @@ class _CartScreenState extends State<CartScreen> {
   Widget _buildCartItem(CartItem item, CartProvider cartProvider, Color primaryColor) {
     final trimmedNote = item.notes.trim();
     return Container(
-      margin: EdgeInsets.only(bottom: 12),
-      padding: EdgeInsets.all(12),
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.05),
-        borderRadius: BorderRadius.circular(15),
-        border: Border.all(color: Colors.white.withOpacity(0.05)),
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+        boxShadow: [
+          BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 8, offset: const Offset(0, 2)),
+        ],
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -328,38 +349,38 @@ class _CartScreenState extends State<CartScreen> {
           Container(
             width: 60,
             height: 60,
-            decoration: BoxDecoration(borderRadius: BorderRadius.circular(12), color: primaryColor.withOpacity(0.1)),
+            decoration: BoxDecoration(borderRadius: BorderRadius.circular(12), color: const Color(0xFFF1F5F9)),
             child: item.product.imageUrl != null
                 ? ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.network(item.product.imageUrl!, fit: BoxFit.cover))
                 : Icon(Icons.restaurant_rounded, color: primaryColor),
           ),
-          SizedBox(width: 15),
+          const SizedBox(width: 14),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(item.product.name, style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
-                Text(CurrencyFormat.convertToIdr(item.product.price, 0), style: TextStyle(color: primaryColor, fontSize: 12)),
-                SizedBox(height: 6),
+                Text(item.product.name, style: const TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold, fontSize: 14)),
+                Text(CurrencyFormat.convertToIdr(item.product.price, 0), style: TextStyle(color: primaryColor, fontSize: 12.5, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 6),
                 GestureDetector(
                   onTap: () => _showItemNoteDialog(item, cartProvider, primaryColor),
                   child: trimmedNote.isNotEmpty
                       ? Container(
-                          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
-                            color: Colors.amberAccent.withOpacity(0.12),
+                            color: const Color(0xFFFFFBEB),
                             borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: Colors.amberAccent.withOpacity(0.35)),
+                            border: Border.all(color: const Color(0xFFFDE68A)),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.edit_note_rounded, size: 14, color: Colors.amberAccent),
-                              SizedBox(width: 4),
+                              const Icon(Icons.edit_note_rounded, size: 14, color: Color(0xFFB45309)),
+                              const SizedBox(width: 4),
                               Flexible(
                                 child: Text(
                                   "Ket: $trimmedNote",
-                                  style: TextStyle(color: Colors.amberAccent, fontSize: 11, fontWeight: FontWeight.w600),
+                                  style: const TextStyle(color: Color(0xFFB45309), fontSize: 11, fontWeight: FontWeight.w600),
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                 ),
@@ -370,11 +391,11 @@ class _CartScreenState extends State<CartScreen> {
                       : Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.edit_note_rounded, size: 15, color: primaryColor.withOpacity(0.9)),
-                            SizedBox(width: 4),
+                            Icon(Icons.edit_note_rounded, size: 15, color: primaryColor),
+                            const SizedBox(width: 4),
                             Text(
                               "+ Catatan",
-                              style: TextStyle(color: primaryColor.withOpacity(0.9), fontSize: 11, fontWeight: FontWeight.w600),
+                              style: TextStyle(color: primaryColor, fontSize: 11, fontWeight: FontWeight.w600),
                             ),
                           ],
                         ),
@@ -382,13 +403,13 @@ class _CartScreenState extends State<CartScreen> {
               ],
             ),
           ),
-          SizedBox(width: 8),
+          const SizedBox(width: 8),
           Row(
             children: [
               _buildQtyBtn(Icons.remove, () => cartProvider.decrementByKey(item.cartKey)),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 10.0),
-                child: Text("${item.quantity}", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                child: Text("${item.quantity}", style: const TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold)),
               ),
               _buildQtyBtn(Icons.add, () => cartProvider.incrementByKey(item.cartKey)),
             ],
@@ -436,18 +457,18 @@ class _CartScreenState extends State<CartScreen> {
     return GestureDetector(
       onTap: () => _onOrderTypeChanged(label),
       child: Container(
-        padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
         decoration: BoxDecoration(
-          color: isSelected ? primaryColor : Colors.white.withOpacity(0.05),
+          color: isSelected ? primaryColor : Colors.white,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: isSelected ? primaryColor : Colors.white.withOpacity(0.1)),
+          border: Border.all(color: isSelected ? primaryColor : const Color(0xFFE2E8F0)),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon, color: isSelected ? Colors.white : primaryColor, size: 18),
-            SizedBox(width: 8),
-            Text(label, style: TextStyle(color: isSelected ? Colors.white : Colors.white70, fontWeight: isSelected ? FontWeight.bold : FontWeight.normal)),
+            const SizedBox(width: 8),
+            Text(label, style: TextStyle(color: isSelected ? Colors.white : const Color(0xFF334155), fontWeight: isSelected ? FontWeight.bold : FontWeight.w500)),
           ],
         ),
       ),
@@ -496,32 +517,32 @@ class _CartScreenState extends State<CartScreen> {
     final branch = branchProvider.selectedBranch;
 
     return Container(
-      padding: EdgeInsets.all(15),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: Colors.orangeAccent.withOpacity(0.05),
-        borderRadius: BorderRadius.circular(15),
-        border: Border.all(color: Colors.orangeAccent.withOpacity(0.2)),
+        color: const Color(0xFFFFF7ED),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFFED7AA)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          const Row(
             children: [
-              Icon(Icons.info_outline_rounded, color: Colors.orangeAccent, size: 20),
+              Icon(Icons.info_outline_rounded, color: Color(0xFFEA580C), size: 20),
               SizedBox(width: 10),
-              Text("Instruksi Pengiriman", style: TextStyle(color: Colors.orangeAccent, fontWeight: FontWeight.bold)),
+              Text("Instruksi Pengiriman", style: TextStyle(color: Color(0xFFEA580C), fontWeight: FontWeight.bold)),
             ],
           ),
-          SizedBox(height: 10),
-          Text(
+          const SizedBox(height: 8),
+          const Text(
             "Silakan pesan kurir Anda sendiri (Grab/Gojek/Lalamove) untuk mengambil pesanan di outlet kami setelah pesanan dikonfirmasi.",
-            style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12, height: 1.5),
+            style: TextStyle(color: Color(0xFF475569), fontSize: 12, height: 1.5),
           ),
           if (branch != null) ...[
-            Divider(color: Colors.orangeAccent.withOpacity(0.1), height: 20),
-            Text("Alamat Pengambilan:", style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
-            SizedBox(height: 5),
-            Text("${branch.name}\n${branch.location ?? 'Alamat tidak tersedia'}", style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
+            const Divider(color: Color(0xFFFED7AA), height: 20),
+            const Text("Alamat Pengambilan:", style: TextStyle(color: Color(0xFF0F172A), fontSize: 12, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            Text("${branch.name}\n${branch.location ?? 'Alamat tidak tersedia'}", style: const TextStyle(color: Color(0xFF475569), fontSize: 12)),
           ],
         ],
       ),
@@ -533,19 +554,19 @@ class _CartScreenState extends State<CartScreen> {
   Widget _buildNotesField(Color primaryColor) {
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.05),
+        color: Colors.white,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.white.withOpacity(0.1)),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
       ),
-      padding: EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 14),
       child: TextField(
         controller: _notesController,
-        style: TextStyle(color: Colors.white),
+        style: const TextStyle(color: Color(0xFF0F172A), fontSize: 14),
         decoration: InputDecoration(
           border: InputBorder.none,
           icon: Icon(Icons.note_alt_outlined, color: primaryColor, size: 20),
           hintText: _deliveryMethod == "Dine-in" ? "Cth: Nomor Meja (Meja 12)" : "Cth: Alamat lengkap / Titip di pos satpam",
-          hintStyle: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+          hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
         ),
       ),
     );
@@ -556,55 +577,58 @@ class _CartScreenState extends State<CartScreen> {
     return GestureDetector(
       onTap: () => _onDeliveryMethodChanged(label),
       child: Container(
-        padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
         decoration: BoxDecoration(
-          color: isSelected ? primaryColor : Colors.white.withOpacity(0.05),
+          color: isSelected ? primaryColor : Colors.white,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: isSelected ? primaryColor : Colors.white.withOpacity(0.1)),
+          border: Border.all(color: isSelected ? primaryColor : const Color(0xFFE2E8F0)),
         ),
         child: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, color: isSelected ? Colors.white : Color(0xFF94A3B8), size: 18),
-            SizedBox(width: 8),
-            Text(label, style: TextStyle(color: isSelected ? Colors.white : Color(0xFF94A3B8), fontWeight: isSelected ? FontWeight.bold : FontWeight.normal)),
+            Icon(icon, color: isSelected ? Colors.white : const Color(0xFF64748B), size: 18),
+            const SizedBox(width: 8),
+            Text(label, style: TextStyle(color: isSelected ? Colors.white : const Color(0xFF334155), fontWeight: isSelected ? FontWeight.bold : FontWeight.w500)),
           ],
         ),
       ),
     );
-  }  Widget _buildPointsRedemption(CartProvider cartProvider, Color primaryColor) {
+  }
+
+  Widget _buildPointsRedemption(CartProvider cartProvider, Color primaryColor) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildSectionTitle("Loyalty Points"),
         Container(
-          padding: EdgeInsets.all(15),
+          padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: Colors.blueAccent.withOpacity(0.05),
-            borderRadius: BorderRadius.circular(15),
-            border: Border.all(color: Colors.blueAccent.withOpacity(0.2)),
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
           ),
           child: Row(
             children: [
               Container(
-                padding: EdgeInsets.all(8),
-                decoration: BoxDecoration(color: Colors.blueAccent.withOpacity(0.1), shape: BoxShape.circle),
-                child: Icon(Icons.stars_rounded, color: Colors.blueAccent, size: 20),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(color: primaryColor.withOpacity(0.1), shape: BoxShape.circle),
+                child: Icon(Icons.stars_rounded, color: primaryColor, size: 20),
               ),
-              SizedBox(width: 15),
+              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text("Gunakan ${cartProvider.availablePoints} Poin", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                    Text("Hemat ${CurrencyFormat.convertToIdr(cartProvider.availablePoints, 0)}", style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
+                    Text("Gunakan ${cartProvider.availablePoints} Poin", style: const TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold)),
+                    Text("Hemat ${CurrencyFormat.convertToIdr(cartProvider.availablePoints, 0)}", style: const TextStyle(color: Color(0xFF64748B), fontSize: 12)),
                   ],
                 ),
               ),
               Switch(
                 value: cartProvider.isUsingPoints,
                 onChanged: (val) => cartProvider.toggleUsingPoints(val),
-                activeColor: Colors.blueAccent,
-                activeTrackColor: Colors.blueAccent.withOpacity(0.3),
+                activeColor: primaryColor,
+                activeTrackColor: primaryColor.withOpacity(0.25),
               ),
             ],
           ),
@@ -621,23 +645,26 @@ class _CartScreenState extends State<CartScreen> {
         GestureDetector(
           onTap: () => _showVoucherPicker(context, cartProvider, brandingProvider),
           child: Container(
-            padding: EdgeInsets.all(15),
+            padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: Colors.orangeAccent.withOpacity(0.05),
-              borderRadius: BorderRadius.circular(15),
-              border: Border.all(color: Colors.orangeAccent.withOpacity(0.2)),
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: cartProvider.selectedVoucher != null ? const Color(0xFFF97316) : const Color(0xFFE2E8F0)),
             ),
             child: Row(
               children: [
-                Icon(Icons.confirmation_number_outlined, color: Colors.orangeAccent),
-                SizedBox(width: 15),
+                const Icon(Icons.confirmation_number_outlined, color: Color(0xFFF97316)),
+                const SizedBox(width: 14),
                 Expanded(
                   child: Text(
                     cartProvider.selectedVoucher != null ? "Voucher: ${cartProvider.selectedVoucher!.code}" : "Pilih atau masukkan voucher",
-                    style: TextStyle(color: cartProvider.selectedVoucher != null ? Colors.white : Color(0xFF94A3B8)),
+                    style: TextStyle(
+                      color: cartProvider.selectedVoucher != null ? const Color(0xFF0F172A) : const Color(0xFF64748B),
+                      fontWeight: cartProvider.selectedVoucher != null ? FontWeight.bold : FontWeight.normal,
+                    ),
                   ),
                 ),
-                Icon(Icons.arrow_forward_ios_rounded, color: Color(0xFF94A3B8), size: 16),
+                const Icon(Icons.arrow_forward_ios_rounded, color: Color(0xFF94A3B8), size: 16),
               ],
             ),
           ),
@@ -647,21 +674,20 @@ class _CartScreenState extends State<CartScreen> {
   }
 
   void _showVoucherPicker(BuildContext context, CartProvider cartProvider, BrandingProvider brandingProvider) {
-    final primaryColor = brandingProvider.primaryColor;
     showModalBottomSheet(
       context: context,
-      backgroundColor: brandingProvider.secondaryColor,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(25))),
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (context) => Container(
-        padding: EdgeInsets.all(25),
+        padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text("Voucher Tersedia", style: GoogleFonts.outfit(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
-            SizedBox(height: 20),
+            Text("Voucher Tersedia", style: GoogleFonts.outfit(color: const Color(0xFF0F172A), fontSize: 20, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 16),
             if (brandingProvider.vouchers.isEmpty)
-              Center(child: Text("Tidak ada voucher tersedia saat ini", style: TextStyle(color: Color(0xFF94A3B8))))
+              const Center(child: Padding(padding: EdgeInsets.symmetric(vertical: 16), child: Text("Tidak ada voucher tersedia saat ini", style: TextStyle(color: Color(0xFF64748B)))))
             else
               Flexible(
                 child: ListView.builder(
@@ -674,14 +700,14 @@ class _CartScreenState extends State<CartScreen> {
                     
                     return ListTile(
                       contentPadding: EdgeInsets.zero,
-                      leading: Icon(Icons.stars_rounded, color: isEligible ? Colors.orangeAccent : Color(0xFF334155)),
-                      title: Text(v.code, style: TextStyle(color: isEligible ? Colors.white : Color(0xFF64748B), fontWeight: FontWeight.bold)),
+                      leading: Icon(Icons.stars_rounded, color: isEligible ? const Color(0xFFF97316) : const Color(0xFFCBD5E1)),
+                      title: Text(v.code, style: TextStyle(color: isEligible ? const Color(0xFF0F172A) : const Color(0xFF94A3B8), fontWeight: FontWeight.bold)),
                       subtitle: Text(
                         "Min. belanja ${CurrencyFormat.convertToIdr(v.minPurchase, 0)}",
-                        style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                        style: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
                       ),
                       trailing: isSelected 
-                        ? Icon(Icons.check_circle, color: Colors.greenAccent)
+                        ? const Icon(Icons.check_circle, color: Color(0xFF10B981))
                         : (isEligible ? Text("PAKAI", style: TextStyle(color: brandingProvider.primaryColor, fontWeight: FontWeight.bold)) : null),
                       onTap: isEligible ? () {
                         cartProvider.selectVoucher(v);
@@ -692,13 +718,13 @@ class _CartScreenState extends State<CartScreen> {
                 ),
               ),
             if (cartProvider.selectedVoucher != null) ...[
-              SizedBox(height: 10),
+              const SizedBox(height: 10),
               TextButton(
                 onPressed: () {
                   cartProvider.selectVoucher(null);
                   Navigator.pop(context);
                 },
-                child: Center(child: Text("Hapus Voucher", style: TextStyle(color: Colors.redAccent))),
+                child: const Center(child: Text("Hapus Voucher", style: TextStyle(color: Color(0xFFDC2626)))),
               )
             ]
           ],
@@ -716,44 +742,45 @@ class _CartScreenState extends State<CartScreen> {
     final double grandTotalWithFee = cartProvider.totalAmount + platformFee;
 
     return Container(
-      padding: EdgeInsets.all(25),
-      decoration: BoxDecoration(
-        color: Color(0xFF1E293B),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
-        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.2), blurRadius: 20, offset: Offset(0, -5))],
+      padding: const EdgeInsets.fromLTRB(22, 18, 22, 22),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border(top: BorderSide(color: Color(0xFFE2E8F0))),
+        boxShadow: [BoxShadow(color: Color(0x12000000), blurRadius: 18, offset: Offset(0, -4))],
       ),
       child: Column(
         children: [
-          _buildSummaryRow("Subtotal", CurrencyFormat.convertToIdr(cartProvider.subtotal, 0), Colors.white70),
+          _buildSummaryRow("Subtotal", CurrencyFormat.convertToIdr(cartProvider.subtotal, 0), const Color(0xFF334155)),
           if (cartProvider.discountAmount > 0)
-            _buildSummaryRow("Diskon Promo", "- ${CurrencyFormat.convertToIdr(cartProvider.discountAmount, 0)}", Colors.orangeAccent),
+            _buildSummaryRow("Diskon Promo", "- ${CurrencyFormat.convertToIdr(cartProvider.discountAmount, 0)}", const Color(0xFFEA580C)),
           if (cartProvider.isUsingPoints)
-            _buildSummaryRow("Diskon Poin", "- ${CurrencyFormat.convertToIdr(cartProvider.pointsDiscount, 0)}", Colors.blueAccent),
+            _buildSummaryRow("Diskon Poin", "- ${CurrencyFormat.convertToIdr(cartProvider.pointsDiscount, 0)}", primaryColor),
           _buildSummaryRow(
             "Biaya Layanan Aplikasi",
             platformFee > 0 ? CurrencyFormat.convertToIdr(platformFee, 0) : "Rp0",
-            platformFee > 0 ? Colors.white70 : Colors.greenAccent,
+            platformFee > 0 ? const Color(0xFF334155) : const Color(0xFF059669),
           ),
-          Divider(color: Colors.white.withOpacity(0.05), height: 30),
+          const Divider(color: Color(0xFFE2E8F0), height: 24),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text("Total Bayar", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
-              Text(CurrencyFormat.convertToIdr(grandTotalWithFee, 0), style: GoogleFonts.outfit(color: primaryColor, fontWeight: FontWeight.bold, fontSize: 24)),
+              const Text("Total Bayar", style: TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold, fontSize: 17)),
+              Text(CurrencyFormat.convertToIdr(grandTotalWithFee, 0), style: GoogleFonts.outfit(color: primaryColor, fontWeight: FontWeight.w800, fontSize: 23)),
             ],
           ),
-          SizedBox(height: 25),
+          const SizedBox(height: 18),
           SizedBox(
             width: double.infinity,
-            height: 55,
+            height: 52,
             child: ElevatedButton(
               onPressed: brandingProvider.isStoreOpen ? () => _handleCheckout(cartProvider, brandingProvider, primaryColor) : null,
               style: ElevatedButton.styleFrom(
-                backgroundColor: brandingProvider.isStoreOpen ? primaryColor : Colors.grey.withOpacity(0.5), 
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)), 
-                elevation: 0
+                backgroundColor: brandingProvider.isStoreOpen ? primaryColor : const Color(0xFFCBD5E1),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                elevation: 0,
               ),
-              child: Text(brandingProvider.isStoreOpen ? "BAYAR SEKARANG" : "TOKO SEDANG TUTUP", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+              child: Text(brandingProvider.isStoreOpen ? "BAYAR SEKARANG" : "TOKO SEDANG TUTUP", style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
             ),
           )
         ],
@@ -763,12 +790,12 @@ class _CartScreenState extends State<CartScreen> {
 
   Widget _buildSummaryRow(String label, String value, Color valueColor) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8.0),
+      padding: const EdgeInsets.only(bottom: 7.0),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label, style: TextStyle(color: Color(0xFF94A3B8))),
-          Text(value, style: TextStyle(color: valueColor, fontWeight: FontWeight.w500)),
+          Text(label, style: const TextStyle(color: Color(0xFF64748B), fontSize: 13.5)),
+          Text(value, style: TextStyle(color: valueColor, fontWeight: FontWeight.w600, fontSize: 13.5)),
         ],
       ),
     );
@@ -786,21 +813,25 @@ class _CartScreenState extends State<CartScreen> {
         builder: (context) {
           final nameController = TextEditingController();
           return AlertDialog(
-            backgroundColor: const Color(0xFF1E293B),
-            title: const Text("Nama Pelanggan", style: TextStyle(color: Colors.white)),
+            backgroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            title: Text("Nama Pelanggan", style: GoogleFonts.outfit(color: const Color(0xFF0F172A), fontWeight: FontWeight.bold)),
             content: TextField(
               controller: nameController,
-              style: const TextStyle(color: Colors.white),
+              autofocus: true,
+              style: const TextStyle(color: Color(0xFF0F172A)),
               decoration: InputDecoration(
                 hintText: "Nama Anda (Contoh: Budi)",
-                hintStyle: const TextStyle(color: Colors.white38),
+                hintStyle: const TextStyle(color: Color(0xFF94A3B8)),
                 filled: true,
-                fillColor: Colors.white.withOpacity(0.1),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                fillColor: const Color(0xFFF8FAFC),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFE2E8F0))),
+                enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFFE2E8F0))),
+                focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: primaryColor, width: 1.5)),
               ),
             ),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text("Batal", style: TextStyle(color: Colors.white38))),
+              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text("Batal", style: TextStyle(color: Color(0xFF64748B)))),
               ElevatedButton(
                 onPressed: () {
                   if (nameController.text.trim().isNotEmpty) {
@@ -808,7 +839,7 @@ class _CartScreenState extends State<CartScreen> {
                     Navigator.pop(context, true);
                   }
                 },
-                style: ElevatedButton.styleFrom(backgroundColor: primaryColor),
+                style: ElevatedButton.styleFrom(backgroundColor: primaryColor, elevation: 0),
                 child: const Text("Lanjut", style: TextStyle(color: Colors.white)),
               ),
             ],
@@ -950,23 +981,23 @@ class _CartScreenState extends State<CartScreen> {
       context: context,
       barrierDismissible: false,
       builder: (context) => AlertDialog(
-        backgroundColor: Color(0xFF1E293B),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
-        title: Text("Pembayaran Manual", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold), textAlign: TextAlign.center),
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: const Text("Pembayaran Manual", style: TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold), textAlign: TextAlign.center),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text("Silakan scan QRIS atau ikuti instruksi berikut:", textAlign: TextAlign.center, style: TextStyle(color: Color(0xFF94A3B8))),
-              SizedBox(height: 15),
+              const Text("Silakan scan QRIS atau ikuti instruksi berikut:", textAlign: TextAlign.center, style: TextStyle(color: Color(0xFF64748B))),
+              const SizedBox(height: 15),
               ClipRRect(
                 borderRadius: BorderRadius.circular(15),
-                child: Image.network(qrisUrl, height: 200, width: 200, fit: BoxFit.contain, errorBuilder: (c,e,s) => Icon(Icons.qr_code, size: 100, color: Colors.white54)),
+                child: Image.network(qrisUrl, height: 200, width: 200, fit: BoxFit.contain, errorBuilder: (c,e,s) => const Icon(Icons.qr_code, size: 100, color: Color(0xFFCBD5E1))),
               ),
-              SizedBox(height: 15),
-              Text(instructions, textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontSize: 12)),
-              SizedBox(height: 20),
-              Text("Jika sudah bayar, pesanan Anda akan segera diproses.", textAlign: TextAlign.center, style: TextStyle(color: Colors.orangeAccent, fontSize: 12, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 15),
+              Text(instructions, textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFF334155), fontSize: 12)),
+              const SizedBox(height: 18),
+              const Text("Jika sudah bayar, pesanan Anda akan segera diproses.", textAlign: TextAlign.center, style: TextStyle(color: Color(0xFFEA580C), fontSize: 12, fontWeight: FontWeight.bold)),
             ]
           ),
         ),
@@ -979,10 +1010,10 @@ class _CartScreenState extends State<CartScreen> {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        backgroundColor: Color(0xFF1E293B),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
-        title: Column(children: [Icon(Icons.hourglass_empty_rounded, color: Colors.orangeAccent, size: 70), SizedBox(height: 20), Text("Pesanan Terkirim!", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))]),
-        content: Text("Pesanan Anda sedang menunggu konfirmasi dari Toko. Mohon tunggu notifikasi selanjutnya ya!", textAlign: TextAlign.center, style: TextStyle(color: Color(0xFF94A3B8))),
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: const Column(children: [Icon(Icons.hourglass_empty_rounded, color: Color(0xFFF97316), size: 64), SizedBox(height: 16), Text("Pesanan Terkirim!", style: TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold))]),
+        content: const Text("Pesanan Anda sedang menunggu konfirmasi dari Toko. Mohon tunggu notifikasi selanjutnya ya!", textAlign: TextAlign.center, style: TextStyle(color: Color(0xFF64748B))),
         actions: [Center(child: TextButton(onPressed: () { Navigator.pop(context); Navigator.pop(context); }, child: Text("OK", style: TextStyle(color: primaryColor, fontWeight: FontWeight.bold, fontSize: 18))))],
       ),
     );
@@ -992,9 +1023,9 @@ class _CartScreenState extends State<CartScreen> {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: EdgeInsets.all(6),
-        decoration: BoxDecoration(color: Colors.white.withOpacity(0.05), borderRadius: BorderRadius.circular(10), border: Border.all(color: Colors.white.withOpacity(0.1))),
-        child: Icon(icon, color: Colors.white, size: 16),
+        padding: const EdgeInsets.all(6),
+        decoration: BoxDecoration(color: const Color(0xFFF1F5F9), borderRadius: BorderRadius.circular(10), border: Border.all(color: const Color(0xFFE2E8F0))),
+        child: Icon(icon, color: const Color(0xFF0F172A), size: 16),
       ),
     );
   }
@@ -1006,28 +1037,28 @@ class _CartScreenState extends State<CartScreen> {
       ? Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SizedBox(height: 15),
-            Text('Silakan transfer ke salah satu rekening berikut:', style: TextStyle(color: Colors.white70, fontSize: 12)),
-            SizedBox(height: 10),
+            const SizedBox(height: 14),
+            const Text('Silakan transfer ke salah satu rekening berikut:', style: TextStyle(color: Color(0xFF475569), fontSize: 12)),
+            const SizedBox(height: 10),
             ...bankAccounts.map((acc) => Container(
-              margin: EdgeInsets.only(bottom: 8),
-              padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
-                color: Colors.white.withOpacity(0.08),
+                color: const Color(0xFFF8FAFC),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: primaryColor.withOpacity(0.3)),
+                border: Border.all(color: primaryColor.withOpacity(0.25)),
               ),
               child: Row(
                 children: [
                   Icon(Icons.account_balance_rounded, color: primaryColor, size: 20),
-                  SizedBox(width: 12),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '${(acc.bankName ?? acc.name).toUpperCase()}',
-                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                          (acc.bankName ?? acc.name).toUpperCase(),
+                          style: const TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold, fontSize: 13),
                         ),
                         Text(
                           acc.accountNumber ?? '-',
@@ -1035,7 +1066,7 @@ class _CartScreenState extends State<CartScreen> {
                         ),
                         Text(
                           'a.n. ${acc.name}',
-                          style: TextStyle(color: Colors.white70, fontSize: 11),
+                          style: const TextStyle(color: Color(0xFF64748B), fontSize: 11),
                         ),
                       ],
                     ),
@@ -1064,22 +1095,22 @@ class _CartScreenState extends State<CartScreen> {
         subtitle: "QRIS, GoPay, ShopeePay, OVO, DANA, VA Bank",
         expandedChild: Column(
           children: [
-            SizedBox(height: 12),
+            const SizedBox(height: 12),
             Container(
-              padding: EdgeInsets.all(12),
+              padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: primaryColor.withOpacity(0.08),
+                color: primaryColor.withOpacity(0.06),
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: primaryColor.withOpacity(0.2)),
               ),
               child: Row(
                 children: [
                   Icon(Icons.verified_rounded, color: primaryColor, size: 22),
-                  SizedBox(width: 10),
-                  Expanded(
+                  const SizedBox(width: 10),
+                  const Expanded(
                     child: Text(
                       "Halaman pembayaran QRIS, E-Wallet, & Virtual Account akan terbuka otomatis saat Anda menekan tombol BAYAR SEKARANG.",
-                      style: TextStyle(color: Colors.white70, fontSize: 12, height: 1.4),
+                      style: TextStyle(color: Color(0xFF475569), fontSize: 12, height: 1.4),
                     ),
                   ),
                 ],
@@ -1091,7 +1122,7 @@ class _CartScreenState extends State<CartScreen> {
 
       // Bayar di Kasir hanya ditampilkan untuk Dine-in (Pesanan Langsung) jika diaktifkan merchant
       if (_deliveryMethod == "Dine-in" && !isPreOrder && brandingProvider.allowCashPayment) {
-        items.add(SizedBox(height: 10));
+        items.add(const SizedBox(height: 10));
         items.add(_buildPaymentItem(
           _cashLabel,
           Icons.payments_outlined,
@@ -1102,21 +1133,21 @@ class _CartScreenState extends State<CartScreen> {
       }
 
       if (isPreOrder || _deliveryMethod != "Dine-in") {
-        items.add(SizedBox(height: 10));
+        items.add(const SizedBox(height: 10));
         items.add(Container(
-          padding: EdgeInsets.all(12),
+          padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: primaryColor.withOpacity(0.05),
+            color: primaryColor.withOpacity(0.06),
             borderRadius: BorderRadius.circular(12),
           ),
           child: Row(
             children: [
-              Icon(Icons.lock_outline, size: 14, color: primaryColor.withOpacity(0.7)),
-              SizedBox(width: 8),
+              Icon(Icons.lock_outline, size: 14, color: primaryColor),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   "Pembayaran online aman & terverifikasi otomatis sebelum pesanan diproses.",
-                  style: TextStyle(color: primaryColor.withOpacity(0.85), fontSize: 11),
+                  style: TextStyle(color: primaryColor, fontSize: 11, fontWeight: FontWeight.w500),
                 ),
               ),
             ],
@@ -1132,7 +1163,7 @@ class _CartScreenState extends State<CartScreen> {
       final List<Widget> items = [];
       if (brandingProvider.allowCashPayment) {
         items.add(_buildPaymentItem(_cashLabel, Icons.payments_outlined, primaryColor));
-        items.add(SizedBox(height: 10));
+        items.add(const SizedBox(height: 10));
       }
       if (brandingProvider.allowBankTransfer) {
         items.add(_buildPaymentItem(
@@ -1141,7 +1172,7 @@ class _CartScreenState extends State<CartScreen> {
           primaryColor,
           expandedChild: bankAccountChild,
         ));
-        items.add(SizedBox(height: 10));
+        items.add(const SizedBox(height: 10));
       }
       if (brandingProvider.allowQrisPayment) {
         items.add(_buildPaymentItem(
@@ -1150,19 +1181,19 @@ class _CartScreenState extends State<CartScreen> {
           primaryColor,
           expandedChild: Column(
             children: [
-              SizedBox(height: 15),
+              const SizedBox(height: 15),
               if (qrisUrl != null) ...[
                 if ((paymentInstructions ?? '').isNotEmpty)
-                  Text(paymentInstructions!, textAlign: TextAlign.center, style: TextStyle(color: Colors.white70, fontSize: 12)),
-                SizedBox(height: 15),
+                  Text(paymentInstructions!, textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFF475569), fontSize: 12)),
+                const SizedBox(height: 15),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(10),
-                  child: Image.network(qrisUrl, height: 200, fit: BoxFit.contain, errorBuilder: (c,e,s) => Icon(Icons.qr_code, size: 100, color: Colors.white54)),
+                  child: Image.network(qrisUrl, height: 200, fit: BoxFit.contain, errorBuilder: (c,e,s) => const Icon(Icons.qr_code, size: 100, color: Color(0xFFCBD5E1))),
                 )
               ] else ...[
-                Text("QR Code belum diunggah oleh toko.", textAlign: TextAlign.center, style: TextStyle(color: Colors.redAccent, fontSize: 12)),
-                SizedBox(height: 10),
-                Icon(Icons.qr_code_scanner, size: 50, color: Colors.white24),
+                const Text("QR Code belum diunggah oleh toko.", textAlign: TextAlign.center, style: TextStyle(color: Color(0xFFDC2626), fontSize: 12)),
+                const SizedBox(height: 10),
+                const Icon(Icons.qr_code_scanner, size: 50, color: Color(0xFFCBD5E1)),
               ]
             ],
           ),
@@ -1180,25 +1211,25 @@ class _CartScreenState extends State<CartScreen> {
           expandedChild: Column(
             children: [
               if (brandingProvider.allowQrisPayment) ...[
-                SizedBox(height: 15),
+                const SizedBox(height: 15),
                 if (qrisUrl != null) ...[
                   if ((paymentInstructions ?? '').isNotEmpty)
-                    Text(paymentInstructions!, textAlign: TextAlign.center, style: TextStyle(color: Colors.white70, fontSize: 12)),
-                  SizedBox(height: 10),
-                  Text('Scan QRIS berikut untuk melakukan pembayaran:', textAlign: TextAlign.center, style: TextStyle(color: Colors.white70, fontSize: 12)),
-                  SizedBox(height: 15),
+                    Text(paymentInstructions!, textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFF475569), fontSize: 12)),
+                  const SizedBox(height: 10),
+                  const Text('Scan QRIS berikut untuk melakukan pembayaran:', textAlign: TextAlign.center, style: TextStyle(color: Color(0xFF475569), fontSize: 12)),
+                  const SizedBox(height: 15),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(10),
-                    child: Image.network(qrisUrl, height: 200, fit: BoxFit.contain, errorBuilder: (c,e,s) => Icon(Icons.qr_code, size: 100, color: Colors.white54)),
+                    child: Image.network(qrisUrl, height: 200, fit: BoxFit.contain, errorBuilder: (c,e,s) => const Icon(Icons.qr_code, size: 100, color: Color(0xFFCBD5E1))),
                   ),
                 ] else ...[
-                  Text("QR Code belum diunggah oleh toko.", textAlign: TextAlign.center, style: TextStyle(color: Colors.redAccent, fontSize: 12)),
-                  SizedBox(height: 10),
-                  Icon(Icons.qr_code_scanner, size: 50, color: Colors.white24),
+                  const Text("QR Code belum diunggah oleh toko.", textAlign: TextAlign.center, style: TextStyle(color: Color(0xFFDC2626), fontSize: 12)),
+                  const SizedBox(height: 10),
+                  const Icon(Icons.qr_code_scanner, size: 50, color: Color(0xFFCBD5E1)),
                 ],
               ],
               if (brandingProvider.allowBankTransfer && bankAccountChild != null) ...[
-                SizedBox(height: 10),
+                const SizedBox(height: 10),
                 bankAccountChild,
               ],
             ],
@@ -1206,24 +1237,24 @@ class _CartScreenState extends State<CartScreen> {
         ));
       }
       if (!isPreOrder && brandingProvider.allowCashPayment) {
-        if (items.isNotEmpty) items.add(SizedBox(height: 10));
+        if (items.isNotEmpty) items.add(const SizedBox(height: 10));
         items.add(_buildPaymentItem(_cashLabel, Icons.payments_outlined, primaryColor));
       }
-      items.add(SizedBox(height: 10));
+      items.add(const SizedBox(height: 10));
       items.add(Container(
-        padding: EdgeInsets.all(12),
+        padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: primaryColor.withOpacity(0.05),
+          color: primaryColor.withOpacity(0.06),
           borderRadius: BorderRadius.circular(12),
         ),
         child: Row(
           children: [
-            Icon(Icons.lock_outline, size: 14, color: primaryColor.withOpacity(0.7)),
-            SizedBox(width: 8),
+            Icon(Icons.lock_outline, size: 14, color: primaryColor),
+            const SizedBox(width: 8),
             Expanded(
               child: Text(
                 "Pembayaran online aman & mudah diverifikasi.",
-                style: TextStyle(color: primaryColor.withOpacity(0.8), fontSize: 10),
+                style: TextStyle(color: primaryColor, fontSize: 10.5, fontWeight: FontWeight.w500),
               ),
             )
           ],
@@ -1249,19 +1280,19 @@ class _CartScreenState extends State<CartScreen> {
         _hasUserSelectedPayment = true;
       }),
       child: AnimatedContainer(
-        duration: Duration(milliseconds: 300),
-        padding: EdgeInsets.all(15),
+        duration: const Duration(milliseconds: 250),
+        padding: const EdgeInsets.all(15),
         decoration: BoxDecoration(
-          color: isSelected ? primaryColor.withOpacity(0.1) : Colors.white.withOpacity(0.05),
+          color: isSelected ? primaryColor.withOpacity(0.06) : Colors.white,
           borderRadius: BorderRadius.circular(15),
-          border: Border.all(color: isSelected ? primaryColor : Colors.white.withOpacity(0.1)),
+          border: Border.all(color: isSelected ? primaryColor : const Color(0xFFE2E8F0), width: isSelected ? 1.5 : 1),
         ),
         child: Column(
           children: [
             Row(
               children: [
-                Icon(icon, color: isSelected ? primaryColor : Color(0xFF94A3B8)),
-                SizedBox(width: 14),
+                Icon(icon, color: isSelected ? primaryColor : const Color(0xFF64748B)),
+                const SizedBox(width: 14),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1272,19 +1303,19 @@ class _CartScreenState extends State<CartScreen> {
                             child: Text(
                               title ?? value,
                               style: TextStyle(
-                                color: isSelected ? Colors.white : Color(0xFF94A3B8),
-                                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                                color: isSelected ? const Color(0xFF0F172A) : const Color(0xFF334155),
+                                fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
                               ),
                             ),
                           ),
                           if (badge != null) ...[
-                            SizedBox(width: 8),
+                            const SizedBox(width: 8),
                             Container(
-                              padding: EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                               decoration: BoxDecoration(
-                                color: primaryColor.withOpacity(0.18),
+                                color: primaryColor.withOpacity(0.12),
                                 borderRadius: BorderRadius.circular(999),
-                                border: Border.all(color: primaryColor.withOpacity(0.35)),
+                                border: Border.all(color: primaryColor.withOpacity(0.3)),
                               ),
                               child: Text(
                                 badge,
@@ -1299,11 +1330,11 @@ class _CartScreenState extends State<CartScreen> {
                         ],
                       ),
                       if (subtitle != null) ...[
-                        SizedBox(height: 3),
+                        const SizedBox(height: 3),
                         Text(
                           subtitle,
-                          style: TextStyle(
-                            color: isSelected ? Colors.white70 : Color(0xFF94A3B8),
+                          style: const TextStyle(
+                            color: Color(0xFF64748B),
                             fontSize: 11.5,
                           ),
                         ),
@@ -1311,7 +1342,7 @@ class _CartScreenState extends State<CartScreen> {
                     ],
                   ),
                 ),
-                SizedBox(width: 8),
+                const SizedBox(width: 8),
                 if (isSelected) Icon(Icons.check_circle, color: primaryColor, size: 20),
               ],
             ),
@@ -1454,22 +1485,22 @@ class _OnlinePaymentStatusDialogState extends State<_OnlinePaymentStatusDialog> 
   Widget build(BuildContext context) {
     if (_isPaid) {
       return AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         title: Column(
           children: [
             Container(
               padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.greenAccent.withOpacity(0.12),
+              decoration: const BoxDecoration(
+                color: Color(0xFFECFDF5),
                 shape: BoxShape.circle,
               ),
-              child: const Icon(Icons.check_circle_rounded, color: Colors.greenAccent, size: 54),
+              child: const Icon(Icons.check_circle_rounded, color: Color(0xFF059669), size: 54),
             ),
             const SizedBox(height: 14),
             const Text(
               "Pembayaran Berhasil!",
-              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              style: TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold),
               textAlign: TextAlign.center,
             ),
           ],
@@ -1477,7 +1508,7 @@ class _OnlinePaymentStatusDialogState extends State<_OnlinePaymentStatusDialog> 
         content: const Text(
           "Pembayaran Anda telah terverifikasi otomatis oleh Midtrans. Pesanan sedang diproses oleh outlet.",
           textAlign: TextAlign.center,
-          style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13, height: 1.45),
+          style: TextStyle(color: Color(0xFF475569), fontSize: 13, height: 1.45),
         ),
         actions: [
           SizedBox(
@@ -1486,7 +1517,7 @@ class _OnlinePaymentStatusDialogState extends State<_OnlinePaymentStatusDialog> 
             child: ElevatedButton(
               onPressed: widget.onFinished,
               style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.green,
+                backgroundColor: const Color(0xFF059669),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 elevation: 0,
               ),
@@ -1499,22 +1530,22 @@ class _OnlinePaymentStatusDialogState extends State<_OnlinePaymentStatusDialog> 
 
     if (_isCancelled) {
       return AlertDialog(
-        backgroundColor: const Color(0xFF1E293B),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         title: Column(
           children: [
             Container(
               padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.redAccent.withOpacity(0.12),
+              decoration: const BoxDecoration(
+                color: Color(0xFFFEF2F2),
                 shape: BoxShape.circle,
               ),
-              child: const Icon(Icons.cancel_rounded, color: Colors.redAccent, size: 54),
+              child: const Icon(Icons.cancel_rounded, color: Color(0xFFDC2626), size: 54),
             ),
             const SizedBox(height: 14),
             const Text(
               "Pembayaran Dibatalkan",
-              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              style: TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold),
               textAlign: TextAlign.center,
             ),
           ],
@@ -1522,7 +1553,7 @@ class _OnlinePaymentStatusDialogState extends State<_OnlinePaymentStatusDialog> 
         content: const Text(
           "Transaksi pembayaran kedaluwarsa atau dibatalkan. Silakan buat pesanan baru jika ingin melanjutkan.",
           textAlign: TextAlign.center,
-          style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13, height: 1.45),
+          style: TextStyle(color: Color(0xFF475569), fontSize: 13, height: 1.45),
         ),
         actions: [
           SizedBox(
@@ -1531,7 +1562,7 @@ class _OnlinePaymentStatusDialogState extends State<_OnlinePaymentStatusDialog> 
             child: ElevatedButton(
               onPressed: widget.onFinished,
               style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.redAccent,
+                backgroundColor: const Color(0xFFDC2626),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 elevation: 0,
               ),
@@ -1543,11 +1574,11 @@ class _OnlinePaymentStatusDialogState extends State<_OnlinePaymentStatusDialog> 
     }
 
     return AlertDialog(
-      backgroundColor: const Color(0xFF1E293B),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
+      backgroundColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       title: const Text(
         "Pembayaran Online",
-        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        style: TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold),
         textAlign: TextAlign.center,
       ),
       content: Column(
@@ -1565,7 +1596,7 @@ class _OnlinePaymentStatusDialogState extends State<_OnlinePaymentStatusDialog> 
           const Text(
             "Selesaikan pembayaran via QRIS, Virtual Account, atau E-Wallet. Status pesanan akan otomatis lunas setelah pembayaran diterima.",
             textAlign: TextAlign.center,
-            style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13, height: 1.4),
+            style: TextStyle(color: Color(0xFF475569), fontSize: 13, height: 1.4),
           ),
           const SizedBox(height: 10),
           Row(
@@ -1576,13 +1607,15 @@ class _OnlinePaymentStatusDialogState extends State<_OnlinePaymentStatusDialog> 
                 height: 12,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
-                  color: widget.primaryColor.withOpacity(0.8),
+                  color: widget.primaryColor,
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                "Menunggu konfirmasi otomatis Midtrans...",
-                style: TextStyle(color: widget.primaryColor.withOpacity(0.9), fontSize: 11.5, fontWeight: FontWeight.w500),
+              Flexible(
+                child: Text(
+                  "Menunggu konfirmasi otomatis Midtrans...",
+                  style: TextStyle(color: widget.primaryColor, fontSize: 11.5, fontWeight: FontWeight.w600),
+                ),
               ),
             ],
           ),
@@ -1591,14 +1624,14 @@ class _OnlinePaymentStatusDialogState extends State<_OnlinePaymentStatusDialog> 
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: Colors.amber.withOpacity(0.1),
+                color: const Color(0xFFFFFBEB),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.amber.withOpacity(0.35)),
+                border: Border.all(color: const Color(0xFFFDE68A)),
               ),
               child: Text(
                 _statusMessage!,
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.amberAccent, fontSize: 11.5, height: 1.35),
+                style: const TextStyle(color: Color(0xFFB45309), fontSize: 11.5, height: 1.35),
               ),
             ),
           ],
@@ -1624,18 +1657,18 @@ class _OnlinePaymentStatusDialogState extends State<_OnlinePaymentStatusDialog> 
             child: OutlinedButton.icon(
               onPressed: _isChecking ? null : () => _checkStatus(isManual: true),
               icon: _isChecking
-                  ? const SizedBox(
+                  ? SizedBox(
                       width: 16,
                       height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white70),
+                      child: CircularProgressIndicator(strokeWidth: 2, color: widget.primaryColor),
                     )
-                  : const Icon(Icons.refresh_rounded, color: Colors.white, size: 18),
+                  : Icon(Icons.refresh_rounded, color: widget.primaryColor, size: 18),
               label: Text(
                 _isChecking ? "MEMERIKSA..." : "CEK STATUS PEMBAYARAN",
-                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                style: TextStyle(color: widget.primaryColor, fontWeight: FontWeight.bold, fontSize: 13),
               ),
               style: OutlinedButton.styleFrom(
-                side: BorderSide(color: Colors.white.withOpacity(0.25)),
+                side: BorderSide(color: widget.primaryColor.withOpacity(0.4)),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
             ),
@@ -1648,7 +1681,7 @@ class _OnlinePaymentStatusDialogState extends State<_OnlinePaymentStatusDialog> 
             onPressed: widget.onFinished,
             child: const Text(
               "Tutup / Bayar Nanti",
-              style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+              style: TextStyle(color: Color(0xFF64748B), fontSize: 13),
             ),
           ),
         ),

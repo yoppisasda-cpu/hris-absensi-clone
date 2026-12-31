@@ -136,16 +136,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Widget _buildHeader(Color primaryColor) {
     return Container(
-      padding: EdgeInsets.fromLTRB(25, 60, 25, 40),
-      decoration: BoxDecoration(
-        color: Color(0xFF1E293B),
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(30)),
+      padding: const EdgeInsets.fromLTRB(24, 32, 24, 44),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(bottom: Radius.circular(28)),
+        border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0))),
       ),
       child: Row(
         children: [
           Container(
-            width: 70,
-            height: 70,
+            width: 68,
+            height: 68,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               border: Border.all(color: primaryColor, width: 2),
@@ -157,18 +158,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
             ),
           ),
-          SizedBox(width: 20),
+          const SizedBox(width: 16),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(_userName, style: GoogleFonts.outfit(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
-                Text(_userEmail, style: TextStyle(color: Color(0xFF94A3B8), fontSize: 14)),
+                Text(_userName, style: GoogleFonts.outfit(color: const Color(0xFF0F172A), fontSize: 21, fontWeight: FontWeight.bold)),
+                Text(_userEmail, style: const TextStyle(color: Color(0xFF64748B), fontSize: 13.5)),
               ],
             ),
           ),
           IconButton(
-            icon: Icon(Icons.settings_outlined, color: Colors.white),
+            icon: const Icon(Icons.settings_outlined, color: Color(0xFF334155)),
             onPressed: () async {
               final updated = await Navigator.push(context, MaterialPageRoute(builder: (context) => EditProfileScreen()));
               if (updated == true) _loadUserData();
@@ -260,13 +261,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(title, style: GoogleFonts.outfit(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-        SizedBox(height: 12),
+        Text(title, style: GoogleFonts.outfit(color: const Color(0xFF0F172A), fontSize: 16, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 10),
         Container(
           decoration: BoxDecoration(
-            color: Colors.white.withOpacity(0.03),
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: Colors.white.withOpacity(0.05)),
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+            boxShadow: [
+              BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 10, offset: const Offset(0, 3)),
+            ],
           ),
           child: Column(children: items),
         ),
@@ -277,15 +281,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Widget _buildMenuItem(IconData icon, String title, String subtitle, VoidCallback onTap) {
     return ListTile(
       onTap: onTap,
-      contentPadding: EdgeInsets.symmetric(horizontal: 20, vertical: 5),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
       leading: Container(
-        padding: EdgeInsets.all(8),
-        decoration: BoxDecoration(color: Colors.white.withOpacity(0.05), borderRadius: BorderRadius.circular(10)),
-        child: Icon(icon, color: Colors.white70, size: 22),
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(color: const Color(0xFFF1F5F9), borderRadius: BorderRadius.circular(10)),
+        child: Icon(icon, color: const Color(0xFF334155), size: 21),
       ),
-      title: Text(title, style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 14)),
-      subtitle: Text(subtitle, style: TextStyle(color: Color(0xFF64748B), fontSize: 11)),
-      trailing: Icon(Icons.arrow_forward_ios_rounded, color: Color(0xFF334155), size: 14),
+      title: Text(title, style: const TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.w600, fontSize: 14)),
+      subtitle: Text(subtitle, style: const TextStyle(color: Color(0xFF64748B), fontSize: 11.5)),
+      trailing: const Icon(Icons.arrow_forward_ios_rounded, color: Color(0xFF94A3B8), size: 14),
     );
   }
 
@@ -299,48 +303,53 @@ class _ProfileScreenState extends State<ProfileScreen> {
           Navigator.of(context).pushNamedAndRemoveUntil('/login', (route) => false);
         },
         style: TextButton.styleFrom(
-          padding: EdgeInsets.symmetric(vertical: 15),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15), side: BorderSide(color: Colors.redAccent.withOpacity(0.3))),
+          backgroundColor: const Color(0xFFFEF2F2),
+          padding: const EdgeInsets.symmetric(vertical: 15),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14), side: const BorderSide(color: Color(0xFFFECACA))),
         ),
-        child: Text("Keluar Akun", style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold)),
+        child: const Text("Keluar Akun", style: TextStyle(color: Color(0xFFDC2626), fontWeight: FontWeight.bold)),
       ),
     );
   }
 
   void _showMemberIdQr(BuildContext context, Color primaryColor) {
     if (_customerId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Profil Member belum lengkap.")));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Profil Member belum lengkap.")));
       return;
     }
 
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        backgroundColor: Color(0xFF1E293B),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text("ID Member Anda", style: GoogleFonts.outfit(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-            SizedBox(height: 10),
-            Text("Tunjukkan QR ini ke kasir", style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13)),
-            SizedBox(height: 25),
+            Text("ID Member Anda", style: GoogleFonts.outfit(color: const Color(0xFF0F172A), fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text("Tunjukkan QR ini ke kasir", style: TextStyle(color: Color(0xFF64748B), fontSize: 13)),
+            const SizedBox(height: 22),
             Container(
-              padding: EdgeInsets.all(15),
-              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20)),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+              ),
               child: QrImageView(
                 data: "AIVOLA_CUST_$_customerId",
                 version: QrVersions.auto,
                 size: 200.0,
-                foregroundColor: Color(0xFF1E293B),
+                foregroundColor: const Color(0xFF0F172A),
               ),
             ),
-            SizedBox(height: 20),
+            const SizedBox(height: 18),
             Text("#$_customerId", style: GoogleFonts.outfit(color: primaryColor, fontSize: 16, fontWeight: FontWeight.bold)),
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: Text("Tutup", style: TextStyle(color: Color(0xFF94A3B8)))),
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text("Tutup", style: TextStyle(color: Color(0xFF64748B)))),
         ],
       ),
     );

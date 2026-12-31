@@ -42,6 +42,13 @@ class CartProvider with ChangeNotifier {
 
   int get itemCount => _items.length;
 
+  int get totalQuantity =>
+      _items.values.fold(0, (sum, item) => sum + item.quantity);
+
+  int quantityForProduct(int productId) => _items.values
+      .where((item) => item.product.id == productId)
+      .fold(0, (sum, item) => sum + item.quantity);
+
   double get subtotal {
     double total = 0.0;
     _items.forEach((key, cartItem) {
