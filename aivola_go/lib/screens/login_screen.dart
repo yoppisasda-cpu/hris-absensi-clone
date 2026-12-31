@@ -119,258 +119,250 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     final authProvider = Provider.of<AuthProvider>(context);
     final brandingProvider = Provider.of<BrandingProvider>(context);
-    final primaryColor = Colors.blueAccent;
-    final secondaryColor = Color(0xFF0F172A);
+    const primaryColor = Color(0xFF2563EB);
 
     return Scaffold(
-      backgroundColor: secondaryColor,
+      backgroundColor: const Color(0xFFF8FAFC),
       resizeToAvoidBottomInset: true,
-      body: Container(
-        height: MediaQuery.of(context).size.height,
-        width: MediaQuery.of(context).size.width,
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              Color(0xFF0F172A),
-              Color(0xFF1E293B),
-            ],
-          ),
-        ),
-        child: _isProcessingDeepLink 
-          ? Center(child: CircularProgressIndicator(color: primaryColor))
+      body: _isProcessingDeepLink
+          ? const Center(child: CircularProgressIndicator(color: primaryColor))
           : SafeArea(
-          child: SingleChildScrollView(
-            physics: BouncingScrollPhysics(),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 30.0),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(height: 60),
-                  // Logo or Icon
-                  Container(
-                    padding: EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: primaryColor.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: primaryColor.withOpacity(0.3)),
-                    ),
-                    child: Image.network(
-                      "https://aivola.id/logo.png", // Aivola Global Logo
-                      height: 50, 
-                      width: 50,
-                      errorBuilder: (context, error, stackTrace) => Icon(Icons.coffee_rounded, size: 50, color: Colors.blueAccent),
-                    ),
-                  ),
-                  SizedBox(height: 30),
-                  Text(
-                    "Aivola GO",
-                    style: GoogleFonts.outfit(
-                      fontSize: 32,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                    ),
-                  ),
-                  Text(
-                    "Welcome to the ecosystem",
-                    style: GoogleFonts.outfit(
-                      fontSize: 16,
-                      color: Color(0xFF94A3B8),
-                    ),
-                  ),
-                  SizedBox(height: 40),
-                  
-                  // Email Field
-                  TextField(
-                    controller: _emailController,
-                    style: TextStyle(color: Colors.white),
-                    decoration: InputDecoration(
-                      labelText: "Email Address",
-                      labelStyle: TextStyle(color: Color(0xFF94A3B8)),
-                      filled: true,
-                      fillColor: Colors.white.withOpacity(0.05),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(15),
-                        borderSide: BorderSide(color: Color(0xFF94A3B8).withOpacity(0.3)),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(15),
-                        borderSide: BorderSide(color: primaryColor),
-                      ),
-                      prefixIcon: Icon(Icons.email_outlined, color: Color(0xFF94A3B8)),
-                    ),
-                  ),
-                  SizedBox(height: 20),
-                  
-                  // Password Field
-                  TextField(
-                    controller: _passwordController,
-                    obscureText: true,
-                    style: TextStyle(color: Colors.white),
-                    decoration: InputDecoration(
-                      labelText: "Password",
-                      labelStyle: TextStyle(color: Color(0xFF94A3B8)),
-                      filled: true,
-                      fillColor: Colors.white.withOpacity(0.05),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(15),
-                        borderSide: BorderSide(color: Color(0xFF94A3B8).withOpacity(0.3)),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(15),
-                        borderSide: BorderSide(color: primaryColor),
-                      ),
-                      prefixIcon: Icon(Icons.lock_outline_rounded, color: Color(0xFF94A3B8)),
-                    ),
-                  ),
-                  SizedBox(height: 10),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: GestureDetector(
-                      onTap: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(builder: (_) => ForgotPasswordScreen()),
-                        );
-                      },
-                      child: Text(
-                        "Forgot Password?",
-                        style: TextStyle(color: primaryColor, fontSize: 13),
-                      ),
-                    ),
-                  ),
-                  SizedBox(height: 30),
-                  
-                  // Error Message
-                  if (authProvider.errorMessage != null)
-                    Container(
-                      padding: EdgeInsets.all(12),
-                      width: double.infinity,
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 460),
+                  child: SingleChildScrollView(
+                    physics: const BouncingScrollPhysics(),
+                    padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 28.0),
+                    child: Container(
+                      padding: const EdgeInsets.all(28.0),
                       decoration: BoxDecoration(
-                        color: Colors.redAccent.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(10),
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(24),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                        boxShadow: [
+                          BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 18, offset: const Offset(0, 6)),
+                        ],
                       ),
-                      child: Text(
-                        authProvider.errorMessage!,
-                        style: TextStyle(color: Colors.redAccent, fontSize: 14),
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                  SizedBox(height: 10),
-
-                  // Login Button
-                  SizedBox(
-                    width: double.infinity,
-                    height: 55,
-                    child: ElevatedButton(
-                      onPressed: authProvider.isLoading 
-                        ? null 
-                        : () async {
-                            final success = await authProvider.login(
-                              _emailController.text, 
-                              _passwordController.text
-                            );
-                            if (success) {
-                              // Update branding
-                              if (authProvider.user?['company'] != null) {
-                                final company = authProvider.user!['company'];
-                                brandingProvider.updateBranding(
-                                  primaryHex: company['primaryColor'] ?? "#3B82F6",
-                                  secondaryHex: company['secondaryColor'] ?? "#1E293B",
-                                  logoUrl: company['logoUrl'],
-                                );
-                              }
-                              
-                              Navigator.of(context).pushReplacement(
-                                MaterialPageRoute(builder: (context) => MerchantSelectionScreen())
-                              );
-                            }
-                          },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: primaryColor,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(15),
-                        ),
-                        elevation: 5,
-                        shadowColor: primaryColor.withOpacity(0.5),
-                      ),
-                      child: authProvider.isLoading
-                        ? SizedBox(
-                            height: 20,
-                            width: 20,
-                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)
-                          )
-                        : Text(
-                            "Sign In",
-                            style: GoogleFonts.outfit(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.white,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: primaryColor.withOpacity(0.08),
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(color: primaryColor.withOpacity(0.2)),
+                            ),
+                            child: Image.network(
+                              "https://aivola.id/logo.png",
+                              height: 46,
+                              width: 46,
+                              errorBuilder: (context, error, stackTrace) => const Icon(Icons.storefront_rounded, size: 46, color: primaryColor),
                             ),
                           ),
-                    ),
-                  ),
-                  
-                  SizedBox(height: 15),
-                  
-                  // Guest Login Button
-                  SizedBox(
-                    width: double.infinity,
-                    height: 55,
-                    child: OutlinedButton(
-                      onPressed: () {
-                        Navigator.of(context).pushReplacement(
-                          MaterialPageRoute(builder: (context) => MerchantSelectionScreen())
-                        );
-                      },
-                      style: OutlinedButton.styleFrom(
-                        side: BorderSide(color: primaryColor),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(15),
-                        ),
-                      ),
-                      child: Text(
-                        "Lanjutkan Tanpa Login",
-                        style: GoogleFonts.outfit(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: primaryColor,
-                        ),
-                      ),
-                    ),
-                  ),
-
-                  SizedBox(height: 40),
-                  Center(
-                    child: GestureDetector(
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const RegisterScreen()),
-                      ),
-                      child: RichText(
-                        text: TextSpan(
-                          text: "Don't have an account? ",
-                          style: TextStyle(color: Color(0xFF94A3B8)),
-                          children: [
-                            TextSpan(
-                              text: "Register Now",
-                              style: TextStyle(color: primaryColor, fontWeight: FontWeight.bold),
+                          const SizedBox(height: 22),
+                          Text(
+                            "Aivola GO",
+                            style: GoogleFonts.outfit(
+                              fontSize: 30,
+                              fontWeight: FontWeight.w800,
+                              color: const Color(0xFF0F172A),
                             ),
-                          ],
-                        ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            "Masuk untuk memesan lebih cepat & kumpulkan poin",
+                            style: GoogleFonts.outfit(
+                              fontSize: 14,
+                              color: const Color(0xFF64748B),
+                            ),
+                          ),
+                          const SizedBox(height: 28),
+
+                          // Email Field
+                          TextField(
+                            controller: _emailController,
+                            keyboardType: TextInputType.emailAddress,
+                            style: const TextStyle(color: Color(0xFF0F172A)),
+                            decoration: InputDecoration(
+                              labelText: "Alamat Email",
+                              labelStyle: const TextStyle(color: Color(0xFF64748B)),
+                              filled: true,
+                              fillColor: const Color(0xFFF8FAFC),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: const BorderSide(color: primaryColor, width: 1.5),
+                              ),
+                              prefixIcon: const Icon(Icons.email_outlined, color: Color(0xFF64748B)),
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+
+                          // Password Field
+                          TextField(
+                            controller: _passwordController,
+                            obscureText: true,
+                            style: const TextStyle(color: Color(0xFF0F172A)),
+                            decoration: InputDecoration(
+                              labelText: "Kata Sandi",
+                              labelStyle: const TextStyle(color: Color(0xFF64748B)),
+                              filled: true,
+                              fillColor: const Color(0xFFF8FAFC),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: const BorderSide(color: primaryColor, width: 1.5),
+                              ),
+                              prefixIcon: const Icon(Icons.lock_outline_rounded, color: Color(0xFF64748B)),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: GestureDetector(
+                              onTap: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (_) => ForgotPasswordScreen()),
+                                );
+                              },
+                              child: const Text(
+                                "Lupa Kata Sandi?",
+                                style: TextStyle(color: primaryColor, fontSize: 13, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 22),
+
+                          // Error Message
+                          if (authProvider.errorMessage != null)
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              margin: const EdgeInsets.only(bottom: 14),
+                              width: double.infinity,
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFEF2F2),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: const Color(0xFFFECACA)),
+                              ),
+                              child: Text(
+                                authProvider.errorMessage!,
+                                style: const TextStyle(color: Color(0xFFDC2626), fontSize: 13),
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+
+                          // Login Button
+                          SizedBox(
+                            width: double.infinity,
+                            height: 52,
+                            child: ElevatedButton(
+                              onPressed: authProvider.isLoading
+                                  ? null
+                                  : () async {
+                                      final success = await authProvider.login(
+                                        _emailController.text,
+                                        _passwordController.text,
+                                      );
+                                      if (success) {
+                                        if (authProvider.user?['company'] != null) {
+                                          final company = authProvider.user!['company'];
+                                          brandingProvider.updateBranding(
+                                            primaryHex: company['primaryColor'] ?? "#2563EB",
+                                            secondaryHex: company['secondaryColor'] ?? "#1E293B",
+                                            logoUrl: company['logoUrl'],
+                                          );
+                                        }
+                                        Navigator.of(context).pushReplacement(
+                                          MaterialPageRoute(builder: (context) => MerchantSelectionScreen()),
+                                        );
+                                      }
+                                    },
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: primaryColor,
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                                elevation: 0,
+                              ),
+                              child: authProvider.isLoading
+                                  ? const SizedBox(
+                                      height: 20,
+                                      width: 20,
+                                      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                                    )
+                                  : Text(
+                                      "Masuk",
+                                      style: GoogleFonts.outfit(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                            ),
+                          ),
+
+                          const SizedBox(height: 12),
+
+                          // Guest Login Button
+                          SizedBox(
+                            width: double.infinity,
+                            height: 52,
+                            child: OutlinedButton(
+                              onPressed: () {
+                                Navigator.of(context).pushReplacement(
+                                  MaterialPageRoute(builder: (context) => MerchantSelectionScreen()),
+                                );
+                              },
+                              style: OutlinedButton.styleFrom(
+                                side: const BorderSide(color: primaryColor, width: 1.2),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                              ),
+                              child: Text(
+                                "Lanjutkan Tanpa Login",
+                                style: GoogleFonts.outfit(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                  color: primaryColor,
+                                ),
+                              ),
+                            ),
+                          ),
+
+                          const SizedBox(height: 26),
+                          Center(
+                            child: GestureDetector(
+                              onTap: () => Navigator.push(
+                                context,
+                                MaterialPageRoute(builder: (_) => const RegisterScreen()),
+                              ),
+                              child: RichText(
+                                text: const TextSpan(
+                                  text: "Belum punya akun? ",
+                                  style: TextStyle(color: Color(0xFF64748B), fontSize: 13.5),
+                                  children: [
+                                    TextSpan(
+                                      text: "Daftar Sekarang",
+                                      style: TextStyle(color: primaryColor, fontWeight: FontWeight.bold),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                  SizedBox(height: 20),
-                ],
+                ),
               ),
             ),
-          ),
-        ),
-      ),
     );
   }
 }

@@ -7,7 +7,7 @@ import 'package:geolocator/geolocator.dart';
 import '../services/api_service.dart';
 import '../models/merchant.dart';
 import '../providers/branding_provider.dart';
-import '../providers/branch_provider.dart';
+import '../providers/cart_provider.dart';
 import '../providers/product_provider.dart';
 import 'home_screen.dart';
 import 'login_screen.dart';
@@ -57,7 +57,14 @@ class _MerchantSelectionScreenState extends State<MerchantSelectionScreen> {
       LocationPermission permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) {
         permission = await Geolocator.requestPermission();
-        if (permission == LocationPermission.denied) return;
+        if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) {
+          if (mounted) setState(() => _isLoading = false);
+          return;
+        }
+      }
+      if (permission == LocationPermission.deniedForever) {
+        if (mounted) setState(() => _isLoading = false);
+        return;
       }
 
       // 2. Get Position
@@ -83,7 +90,7 @@ class _MerchantSelectionScreenState extends State<MerchantSelectionScreen> {
       });
     } catch (e) {
       setState(() => _isLoading = false);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Geolocation error: $e")));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Gagal mendeteksi lokasi: $e")));
     }
   }
 
@@ -99,7 +106,7 @@ class _MerchantSelectionScreenState extends State<MerchantSelectionScreen> {
     } catch (e) {
       setState(() => _isLoading = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("Failed to load merchants: $e"), backgroundColor: Colors.red),
+        SnackBar(content: Text("Gagal memuat daftar toko: $e"), backgroundColor: Colors.red),
       );
     }
   }
@@ -107,10 +114,16 @@ class _MerchantSelectionScreenState extends State<MerchantSelectionScreen> {
   void _selectMerchant(Merchant merchant) async {
     final brandingProvider = Provider.of<BrandingProvider>(context, listen: false);
     final productProvider = Provider.of<ProductProvider>(context, listen: false);
-    
-    // Update branding
-    brandingProvider.updateBranding(
-      primaryHex: merchant.primaryColor ?? "#3B82F6",
+    final cartProvider = Provider.of<CartProvider>(context, listen: false);
+
+    if (brandingProvider.selectedMerchantId != null && brandingProvider.selectedMerchantId != merchant.id) {
+      cartProvider.clearCart();
+      cartProvider.tableNumber = null;
+    }
+
+    // Update branding (await so selectedMerchantId is persisted before HomeScreen initializes)
+    await brandingProvider.updateBranding(
+      primaryHex: merchant.primaryColor ?? "#2563EB",
       secondaryHex: merchant.secondaryColor ?? "#1E293B",
       logoUrl: merchant.logoUrl,
       merchantId: merchant.id,
@@ -129,9 +142,24 @@ class _MerchantSelectionScreenState extends State<MerchantSelectionScreen> {
     // Scope products to this merchant
     productProvider.setCompany(merchant.id);
 
+    if (!mounted) return;
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(builder: (context) => HomeScreen())
     );
+  }
+
+  Color _parseMerchantColor(String? hex) {
+    if (hex == null || hex.isEmpty) return const Color(0xFF2563EB);
+    try {
+      final clean = hex.replaceFirst('#', '').trim();
+      if (clean.length == 6) {
+        return Color(int.parse('0xFF$clean'));
+      }
+      if (clean.length == 8) {
+        return Color(int.parse('0x$clean'));
+      }
+    } catch (_) {}
+    return const Color(0xFF2563EB);
   }
 
   void _logout() async {
@@ -145,257 +173,261 @@ class _MerchantSelectionScreenState extends State<MerchantSelectionScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final primaryColor = Colors.blueAccent;
-    final secondaryColor = Color(0xFF0F172A);
+    const primaryColor = Color(0xFF2563EB);
 
     return Scaffold(
-      body: Container(
-        width: double.infinity,
-        height: double.infinity,
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            colors: [
-              Color(0xFF1E293B), // Slate 800
-              Color(0xFF0F172A), // Slate 900
-              Color(0xFF020617), // Slate 950
-            ],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-        ),
-        child: SafeArea(
-          child: Center(
+      backgroundColor: const Color(0xFFF8FAFC),
+      body: SafeArea(
+        child: Center(
           child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: 800),
+            constraints: const BoxConstraints(maxWidth: 800),
             child: Padding(
-              padding: const EdgeInsets.all(25.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    "Aivola GO",
-                    style: GoogleFonts.outfit(
-                      fontSize: 28, 
-                      fontWeight: FontWeight.bold, 
-                      color: Colors.white
-                    ),
-                  ),
-                  IconButton(
-                    icon: Icon(Icons.logout_rounded, color: Colors.white70),
-                    onPressed: _logout,
-                    tooltip: "Logout",
-                  ),
-                ],
-              ),
-              Text(
-                "Explore our ecosystem and pick a merchant",
-                style: TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
-              ),
-              SizedBox(height: 25),
-              // Search Bar & Location
-              Row(
-                children: [
-                  Expanded(
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: Color(0xFF1E293B),
-                        borderRadius: BorderRadius.circular(15),
-                        border: Border.all(color: Colors.white.withOpacity(0.05)),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            "Aivola GO",
+                            style: GoogleFonts.outfit(
+                              fontSize: 26,
+                              fontWeight: FontWeight.w800,
+                              color: const Color(0xFF0F172A),
+                            ),
+                          ),
+                          const Text(
+                            "Pilih toko atau outlet favorit Anda",
+                            style: TextStyle(color: Color(0xFF64748B), fontSize: 13.5),
+                          ),
+                        ],
                       ),
-                      child: TextField(
-                        controller: _searchController,
-                        style: TextStyle(color: Colors.white),
-                        onChanged: (value) {
-                          setState(() {
-                            _searchQuery = value;
-                          });
-                        },
-                        decoration: InputDecoration(
-                          hintText: "Search brands...",
-                          hintStyle: TextStyle(color: Colors.white38),
-                          prefixIcon: Icon(Icons.search, color: Colors.white38),
-                          border: InputBorder.none,
-                          contentPadding: EdgeInsets.symmetric(vertical: 15),
-                          suffixIcon: _searchQuery.isNotEmpty 
-                            ? IconButton(
-                                icon: Icon(Icons.clear, color: Colors.white38),
-                                onPressed: () {
-                                  _searchController.clear();
-                                  setState(() => _searchQuery = "");
-                                },
-                              )
-                            : null,
+                      Container(
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0xFFE2E8F0)),
+                        ),
+                        child: IconButton(
+                          icon: const Icon(Icons.logout_rounded, color: Color(0xFF475569), size: 20),
+                          onPressed: _logout,
+                          tooltip: "Keluar",
                         ),
                       ),
-                    ),
+                    ],
                   ),
-                  SizedBox(width: 10),
-                  GestureDetector(
-                    onTap: _findNearest,
-                    child: Container(
-                      padding: EdgeInsets.all(15),
-                      decoration: BoxDecoration(
-                        color: _isSortingByDistance ? primaryColor : Color(0xFF1E293B),
-                        borderRadius: BorderRadius.circular(15),
-                        border: Border.all(color: Colors.white.withOpacity(0.05)),
+                  const SizedBox(height: 20),
+                  // Search Bar & Location
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                            boxShadow: [
+                              BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 8, offset: const Offset(0, 2)),
+                            ],
+                          ),
+                          child: TextField(
+                            controller: _searchController,
+                            style: const TextStyle(color: Color(0xFF0F172A), fontSize: 14),
+                            onChanged: (value) {
+                              setState(() {
+                                _searchQuery = value;
+                              });
+                            },
+                            decoration: InputDecoration(
+                              hintText: "Cari nama toko atau brand...",
+                              hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 14),
+                              prefixIcon: const Icon(Icons.search, color: Color(0xFF64748B)),
+                              border: InputBorder.none,
+                              contentPadding: const EdgeInsets.symmetric(vertical: 14),
+                              suffixIcon: _searchQuery.isNotEmpty
+                                  ? IconButton(
+                                      icon: const Icon(Icons.close_rounded, color: Color(0xFF64748B), size: 18),
+                                      onPressed: () {
+                                        _searchController.clear();
+                                        setState(() => _searchQuery = "");
+                                      },
+                                    )
+                                  : null,
+                            ),
+                          ),
+                        ),
                       ),
-                      child: Icon(
-                        _isSortingByDistance ? Icons.my_location : Icons.location_on_outlined, 
-                        color: Colors.white, 
-                        size: 20
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              SizedBox(height: 30),
-              _isLoading
-                  ? Center(child: CircularProgressIndicator(color: primaryColor))
-                  : Expanded(
-                      child: _filteredMerchants.isEmpty
-                        ? Center(
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(Icons.search_off_rounded, color: Colors.white24, size: 60),
-                                SizedBox(height: 15),
-                                Text("No merchants found", style: TextStyle(color: Colors.white38)),
+                      const SizedBox(width: 10),
+                      Tooltip(
+                        message: "Urutkan outlet terdekat",
+                        child: GestureDetector(
+                          onTap: _findNearest,
+                          child: Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: _isSortingByDistance ? primaryColor : Colors.white,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: _isSortingByDistance ? primaryColor : const Color(0xFFE2E8F0)),
+                              boxShadow: [
+                                BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 8, offset: const Offset(0, 2)),
                               ],
                             ),
-                          )
-                        : GridView.builder(
-                            gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-                              maxCrossAxisExtent: 250,
-                              crossAxisSpacing: 15,
-                              mainAxisSpacing: 15,
-                              childAspectRatio: 0.7, // Slightly taller to prevent overflow
+                            child: Icon(
+                              _isSortingByDistance ? Icons.my_location : Icons.location_on_outlined,
+                              color: _isSortingByDistance ? Colors.white : const Color(0xFF334155),
+                              size: 20,
                             ),
-                            itemCount: _filteredMerchants.length,
-                            itemBuilder: (context, index) {
-                              final merchant = _filteredMerchants[index];
-                              final merchantColor = merchant.primaryColor != null 
-                                  ? Color(int.parse(merchant.primaryColor!.replaceFirst('#', '0xFF')))
-                                  : Colors.blueAccent;
-
-                              return GestureDetector(
-                                onTap: () => _selectMerchant(merchant),
-                                child: Container(
-                                  padding: EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-                                  decoration: BoxDecoration(
-                                    color: Color(0xFF1E293B),
-                                    borderRadius: BorderRadius.circular(25),
-                                    border: Border.all(color: Colors.white.withOpacity(0.05)),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: Colors.black.withOpacity(0.2),
-                                        blurRadius: 10,
-                                        offset: Offset(0, 5),
-                                      )
-                                    ],
-                                  ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 22),
+                  _isLoading
+                      ? const Expanded(child: Center(child: CircularProgressIndicator(color: primaryColor)))
+                      : Expanded(
+                          child: _filteredMerchants.isEmpty
+                              ? Center(
                                   child: Column(
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     children: [
-                                      Expanded( // Use Expanded to make the logo area flexible
-                                        child: Center(
-                                          child: AspectRatio(
-                                            aspectRatio: 1,
-                                            child: Container(
-                                              padding: EdgeInsets.all(4),
-                                            decoration: BoxDecoration(
-                                              gradient: LinearGradient(
-                                                colors: [merchantColor.withOpacity(0.5), merchantColor.withOpacity(0.1)],
-                                                begin: Alignment.topLeft,
-                                                end: Alignment.bottomRight,
+                                      const Icon(Icons.store_mall_directory_outlined, color: Color(0xFFCBD5E1), size: 64),
+                                      const SizedBox(height: 12),
+                                      Text(
+                                        _searchQuery.isNotEmpty
+                                            ? 'Toko "$_searchQuery" tidak ditemukan'
+                                            : "Belum ada toko yang tersedia",
+                                        style: const TextStyle(color: Color(0xFF64748B), fontSize: 14),
+                                      ),
+                                    ],
+                                  ),
+                                )
+                              : GridView.builder(
+                                  padding: const EdgeInsets.only(bottom: 20),
+                                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                                    maxCrossAxisExtent: 230,
+                                    crossAxisSpacing: 14,
+                                    mainAxisSpacing: 14,
+                                    childAspectRatio: 0.85,
+                                  ),
+                                  itemCount: _filteredMerchants.length,
+                                  itemBuilder: (context, index) {
+                                    final merchant = _filteredMerchants[index];
+                                    final merchantColor = _parseMerchantColor(merchant.primaryColor);
+
+                                    return Material(
+                                      color: Colors.transparent,
+                                      child: InkWell(
+                                        onTap: () => _selectMerchant(merchant),
+                                        borderRadius: BorderRadius.circular(20),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+                                          decoration: BoxDecoration(
+                                            color: Colors.white,
+                                            borderRadius: BorderRadius.circular(20),
+                                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                                            boxShadow: [
+                                              BoxShadow(
+                                                color: Colors.black.withOpacity(0.04),
+                                                blurRadius: 12,
+                                                offset: const Offset(0, 4),
                                               ),
-                                              shape: BoxShape.circle,
-                                            ),
-                                            child: Container(
-                                              padding: EdgeInsets.all(4),
-                                              decoration: BoxDecoration(
-                                                color: Color(0xFF1E293B),
-                                                shape: BoxShape.circle,
-                                              ),
-                                              child: merchant.logoUrl != null && merchant.logoUrl!.isNotEmpty
-                                                  ? ClipOval(
+                                            ],
+                                          ),
+                                          child: Column(
+                                            mainAxisAlignment: MainAxisAlignment.center,
+                                            children: [
+                                              Container(
+                                                width: 78,
+                                                height: 78,
+                                                padding: const EdgeInsets.all(6),
+                                                decoration: BoxDecoration(
+                                                  color: merchantColor.withOpacity(0.08),
+                                                  shape: BoxShape.circle,
+                                                  border: Border.all(color: merchantColor.withOpacity(0.22), width: 1.5),
+                                                ),
+                                                child: merchant.logoUrl != null && merchant.logoUrl!.isNotEmpty
+                                                    ? ClipOval(
                                                         child: merchant.logoUrl!.startsWith('data:image')
                                                             ? Image.memory(
                                                                 base64Decode(merchant.logoUrl!.split(',').last),
                                                                 fit: BoxFit.contain,
-                                                                errorBuilder: (c, e, s) => Icon(Icons.store_rounded, color: merchantColor, size: 100),
+                                                                errorBuilder: (c, e, s) => Icon(Icons.storefront_rounded, color: merchantColor, size: 36),
                                                               )
                                                             : Image.network(
-                                                          ApiService.resolveUrl(merchant.logoUrl) ?? "",
-                                                        fit: BoxFit.contain,
-                                                        loadingBuilder: (context, child, loadingProgress) {
-                                                          if (loadingProgress == null) return child;
-                                                          return Center(
-                                                            child: SizedBox(
-                                                              width: 20,
-                                                              height: 20,
-                                                              child: CircularProgressIndicator(
-                                                                strokeWidth: 2,
-                                                                color: merchantColor,
+                                                                ApiService.resolveUrl(merchant.logoUrl) ?? "",
+                                                                fit: BoxFit.contain,
+                                                                loadingBuilder: (context, child, loadingProgress) {
+                                                                  if (loadingProgress == null) return child;
+                                                                  return Center(
+                                                                    child: SizedBox(
+                                                                      width: 20,
+                                                                      height: 20,
+                                                                      child: CircularProgressIndicator(strokeWidth: 2, color: merchantColor),
+                                                                    ),
+                                                                  );
+                                                                },
+                                                                errorBuilder: (c, e, s) => Icon(Icons.storefront_rounded, color: merchantColor, size: 36),
                                                               ),
-                                                            ),
-                                                          );
-                                                        },
-                                                        errorBuilder: (c, e, s) => Icon(Icons.store_rounded, color: merchantColor, size: 100),
-                                                      ),
-                                                    )
-                                                  : Icon(Icons.store_rounded, color: merchantColor, size: 100),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                      ),
-                                      SizedBox(height: 10),
-                                      Text(
-                                        merchant.name,
-                                        textAlign: TextAlign.center,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: GoogleFonts.outfit(
-                                          color: Colors.white,
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 12,
-                                          letterSpacing: 0.3,
-                                        ),
-                                      ),
-                                      if (merchant.distance != null)
-                                        Padding(
-                                          padding: const EdgeInsets.only(top: 8.0),
-                                          child: Container(
-                                            padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                            decoration: BoxDecoration(
-                                              color: primaryColor.withOpacity(0.1),
-                                              borderRadius: BorderRadius.circular(10),
-                                            ),
-                                            child: Text(
-                                              "${merchant.distance!.toStringAsFixed(1)} km",
-                                              style: TextStyle(
-                                                color: primaryColor,
-                                                fontSize: 10,
-                                                fontWeight: FontWeight.bold
+                                                      )
+                                                    : Icon(Icons.storefront_rounded, color: merchantColor, size: 36),
                                               ),
-                                            ),
+                                              const SizedBox(height: 12),
+                                              Text(
+                                                merchant.name,
+                                                textAlign: TextAlign.center,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: GoogleFonts.outfit(
+                                                  color: const Color(0xFF0F172A),
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: 13.5,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 6),
+                                              if (merchant.distance != null)
+                                                Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                                  decoration: BoxDecoration(
+                                                    color: primaryColor.withOpacity(0.1),
+                                                    borderRadius: BorderRadius.circular(10),
+                                                  ),
+                                                  child: Text(
+                                                    "${merchant.distance!.toStringAsFixed(1)} km",
+                                                    style: const TextStyle(
+                                                      color: primaryColor,
+                                                      fontSize: 10.5,
+                                                      fontWeight: FontWeight.bold,
+                                                    ),
+                                                  ),
+                                                )
+                                              else
+                                                Text(
+                                                  merchant.branches.length > 1
+                                                      ? "${merchant.branches.length} Outlet"
+                                                      : "Buka Menu →",
+                                                  style: TextStyle(
+                                                    color: merchantColor,
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                                ),
+                                            ],
                                           ),
                                         ),
-                                    ],
-                                  ),
+                                      ),
+                                    );
+                                  },
                                 ),
-                              );
-                            },
-                          ),
-                    ),
-            ],
+                        ),
+                ],
+              ),
+            ),
           ),
-        ),
-          ),
-        ),
         ),
       ),
     );
