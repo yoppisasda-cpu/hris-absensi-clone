@@ -969,8 +969,14 @@ export default function CompanyProfilePage() {
                                                     <div className="flex items-center gap-3">
                                                         <div className="h-8 w-8 bg-slate-100 rounded-lg flex items-center justify-center text-slate-600">💵</div>
                                                         <div>
-                                                            <h4 className="text-sm font-bold text-slate-800">Bayar di Kasir (Tunai)</h4>
-                                                            <p className="text-[10px] text-slate-500 mt-0.5">Pelanggan memesan mandiri via Aivola GO lalu membayar langsung di kasir</p>
+                                                            <h4 className="text-sm font-bold text-slate-800">
+                                                                {formData.paymentGateway === 'MIDTRANS' ? 'Izinkan Bayar di Kasir (Dine-in)' : 'Bayar di Kasir (Tunai)'}
+                                                            </h4>
+                                                            <p className="text-[10px] text-slate-500 mt-0.5">
+                                                                {formData.paymentGateway === 'MIDTRANS'
+                                                                    ? 'Pelanggan Dine-in / Scan QR Meja boleh memilih bayar di kasir. Matikan jika ingin 100% wajib bayar online.'
+                                                                    : 'Pelanggan memesan mandiri via Aivola GO lalu membayar langsung di kasir'}
+                                                            </p>
                                                         </div>
                                                     </div>
                                                     <button
@@ -982,39 +988,47 @@ export default function CompanyProfilePage() {
                                                     </button>
                                                 </div>
 
-                                                <div className="p-3.5 rounded-xl border border-slate-100 hover:bg-slate-50 transition-colors flex items-center justify-between">
-                                                    <div className="flex items-center gap-3">
-                                                        <div className="h-8 w-8 bg-blue-100 rounded-lg flex items-center justify-center text-blue-600">🏦</div>
-                                                        <div>
-                                                            <h4 className="text-sm font-bold text-slate-800">Transfer Bank &amp; EDC</h4>
-                                                            <p className="text-[10px] text-slate-500 mt-0.5">Pelanggan dapat memilih opsi transfer rekening bank manual saat memesan</p>
+                                                {formData.paymentGateway === 'MIDTRANS' ? (
+                                                    <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-100 rounded-xl px-3.5 py-2.5">
+                                                        Pembayaran non-tunai (<b>QRIS dinamis, VA Bank &amp; E-Wallet</b>) otomatis tersedia di halaman checkout <b>Midtrans</b>. Opsi Transfer/QRIS manual hanya tampil jika Anda memilih mode <b>QRIS Statis / Manual</b> di bawah.
+                                                    </p>
+                                                ) : (
+                                                    <>
+                                                        <div className="p-3.5 rounded-xl border border-slate-100 hover:bg-slate-50 transition-colors flex items-center justify-between">
+                                                            <div className="flex items-center gap-3">
+                                                                <div className="h-8 w-8 bg-blue-100 rounded-lg flex items-center justify-center text-blue-600">🏦</div>
+                                                                <div>
+                                                                    <h4 className="text-sm font-bold text-slate-800">Transfer Bank &amp; EDC</h4>
+                                                                    <p className="text-[10px] text-slate-500 mt-0.5">Pelanggan dapat memilih opsi transfer rekening bank manual saat memesan</p>
+                                                                </div>
+                                                            </div>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setFormData({ ...formData, allowBankTransfer: !formData.allowBankTransfer })}
+                                                                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowBankTransfer ? 'bg-emerald-500' : 'bg-slate-300'}`}
+                                                            >
+                                                                <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowBankTransfer ? 'translate-x-6' : 'translate-x-1'}`} />
+                                                            </button>
                                                         </div>
-                                                    </div>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setFormData({ ...formData, allowBankTransfer: !formData.allowBankTransfer })}
-                                                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowBankTransfer ? 'bg-emerald-500' : 'bg-slate-300'}`}
-                                                    >
-                                                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowBankTransfer ? 'translate-x-6' : 'translate-x-1'}`} />
-                                                    </button>
-                                                </div>
 
-                                                <div className="p-3.5 rounded-xl border border-slate-100 hover:bg-slate-50 transition-colors flex items-center justify-between">
-                                                    <div className="flex items-center gap-3">
-                                                        <div className="h-8 w-8 bg-orange-100 rounded-lg flex items-center justify-center text-orange-600">📱</div>
-                                                        <div>
-                                                            <h4 className="text-sm font-bold text-slate-800">QRIS</h4>
-                                                            <p className="text-[10px] text-slate-500 mt-0.5">Pelanggan membayar scan barcode QRIS dinamis/statis di aplikasi</p>
+                                                        <div className="p-3.5 rounded-xl border border-slate-100 hover:bg-slate-50 transition-colors flex items-center justify-between">
+                                                            <div className="flex items-center gap-3">
+                                                                <div className="h-8 w-8 bg-orange-100 rounded-lg flex items-center justify-center text-orange-600">📱</div>
+                                                                <div>
+                                                                    <h4 className="text-sm font-bold text-slate-800">QRIS</h4>
+                                                                    <p className="text-[10px] text-slate-500 mt-0.5">Pelanggan membayar scan barcode QRIS statis di aplikasi</p>
+                                                                </div>
+                                                            </div>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setFormData({ ...formData, allowQrisPayment: !formData.allowQrisPayment })}
+                                                                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowQrisPayment ? 'bg-emerald-500' : 'bg-slate-300'}`}
+                                                            >
+                                                                <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowQrisPayment ? 'translate-x-6' : 'translate-x-1'}`} />
+                                                            </button>
                                                         </div>
-                                                    </div>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setFormData({ ...formData, allowQrisPayment: !formData.allowQrisPayment })}
-                                                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-all focus:outline-none ${formData.allowQrisPayment ? 'bg-emerald-500' : 'bg-slate-300'}`}
-                                                    >
-                                                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${formData.allowQrisPayment ? 'translate-x-6' : 'translate-x-1'}`} />
-                                                    </button>
-                                                </div>
+                                                    </>
+                                                )}
                                             </div>
                                         </div>
 
