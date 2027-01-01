@@ -41,7 +41,8 @@ import {
     Phone,
     FileText,
     LogOut,
-    Volume2
+    Volume2,
+    VolumeX
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 
@@ -303,6 +304,11 @@ export default function POSPage() {
     const lastMobileSigRef = useRef<string>('');
     const lastAgentConfigSigRef = useRef<string>('');
     const sharedAudioCtxRef = useRef<AudioContext | null>(null);
+    const alertAudioRef = useRef<HTMLAudioElement | null>(null);
+    const audioUnlockedRef = useRef<boolean>(false);
+    const isPlayingAlertRef = useRef<boolean>(false);
+    const isFetchingMobileRef = useRef<boolean>(false);
+    const [audioUnlocked, setAudioUnlocked] = useState<boolean>(false);
     const customerDisplayChannelRef = useRef<BroadcastChannel | null>(null);
     const latestBroadcastFnRef = useRef<() => void>(() => {});
     const suppressAutoBroadcastUntilRef = useRef<number>(0);
@@ -480,65 +486,180 @@ export default function POSPage() {
         return sharedAudioCtxRef.current;
     };
 
-    useEffect(() => {
-        // Buka kunci AudioContext browser otomatis pada klik/sentuhan pertama kasir
-        const unlockAudio = () => {
-            try {
-                const ctx = getSharedAudioContext();
-                if (ctx && ctx.state === 'suspended') {
-                    ctx.resume().catch(() => {});
+    const getAlertAudioElement = () => {
+        if (typeof window === 'undefined') return null;
+        if (!alertAudioRef.current) {
+            const audio = new Audio('/sounds/notification.wav');
+            audio.preload = 'auto';
+            audio.volume = 1.0;
+            alertAudioRef.current = audio;
+        }
+        return alertAudioRef.current;
+    };
+
+    const unlockSafariAudio = useCallback(() => {
+        if (audioUnlockedRef.current || isPlayingAlertRef.current) return;
+        try {
+            // 1. Unlock Web Audio API dengan 1-sample silent buffer (wajib di Safari macOS/iOS)
+            const ctx = getSharedAudioContext();
+            if (ctx) {
+                const primeWebAudio = () => {
+                    try {
+                        const silentBuf = ctx.createBuffer(1, 1, 22050);
+                        const src = ctx.createBufferSource();
+                        src.buffer = silentBuf;
+                        src.connect(ctx.destination);
+                        src.start(0);
+                    } catch (_) {}
+                    if (ctx.state === 'running') {
+                        audioUnlockedRef.current = true;
+                        setAudioUnlocked(true);
+                    }
+                };
+                if (ctx.state === 'suspended') {
+                    ctx.resume().then(primeWebAudio).catch(() => {});
+                } else {
+                    primeWebAudio();
                 }
-            } catch (_) {}
+            }
+
+            // 2. Prime HTML5 <audio> element di dalam gesture klik/sentuh (paling stabil di Safari)
+            const audio = getAlertAudioElement();
+            if (audio) {
+                const prevMuted = audio.muted;
+                audio.muted = true;
+                const p = audio.play();
+                if (p && typeof p.then === 'function') {
+                    p.then(() => {
+                        audio.pause();
+                        audio.currentTime = 0;
+                        audio.muted = prevMuted;
+                        audioUnlockedRef.current = true;
+                        setAudioUnlocked(true);
+                    }).catch(() => {
+                        audio.muted = prevMuted;
+                    });
+                } else {
+                    audio.muted = prevMuted;
+                }
+            }
+        } catch (_) {}
+    }, []);
+
+    useEffect(() => {
+        // Tetap dengarkan klik/sentuh/keyboard sampai Safari benar-benar membuka kunci audio
+        const handleGesture = () => {
+            unlockSafariAudio();
+            if (audioUnlockedRef.current && typeof window !== 'undefined') {
+                window.removeEventListener('click', handleGesture);
+                window.removeEventListener('touchend', handleGesture);
+                window.removeEventListener('keydown', handleGesture);
+            }
         };
         if (typeof window !== 'undefined') {
-            window.addEventListener('pointerdown', unlockAudio, { once: true, passive: true });
-            window.addEventListener('keydown', unlockAudio, { once: true, passive: true });
+            window.addEventListener('click', handleGesture, { passive: true });
+            window.addEventListener('touchend', handleGesture, { passive: true });
+            window.addEventListener('keydown', handleGesture, { passive: true });
         }
         return () => {
             if (typeof window !== 'undefined') {
-                window.removeEventListener('pointerdown', unlockAudio);
-                window.removeEventListener('keydown', unlockAudio);
+                window.removeEventListener('click', handleGesture);
+                window.removeEventListener('touchend', handleGesture);
+                window.removeEventListener('keydown', handleGesture);
+            }
+            if (alertAudioRef.current) {
+                alertAudioRef.current.pause();
+                alertAudioRef.current = null;
             }
             if (sharedAudioCtxRef.current && sharedAudioCtxRef.current.state !== 'closed') {
                 sharedAudioCtxRef.current.close().catch(() => {});
             }
             sharedAudioCtxRef.current = null;
         };
-    }, []);
+    }, [unlockSafariAudio]);
 
-    const playChime = () => {
-        try {
-            const ctx = getSharedAudioContext();
-            if (!ctx) return;
-            const triggerRing = () => {
-                const now = ctx.currentTime;
-                // 2x bel kafe ding-dong yang nyaring & jelas di suasana outlet ramai
-                const notes = [
-                    { freq: 659.25, start: 0.0, dur: 0.22 },   // E5
-                    { freq: 880.0, start: 0.16, dur: 0.30 },   // A5
-                    { freq: 659.25, start: 0.52, dur: 0.22 },  // E5
-                    { freq: 1046.5, start: 0.68, dur: 0.42 },  // C6
-                ];
-                notes.forEach(({ freq, start, dur }) => {
-                    const osc = ctx.createOscillator();
-                    const gain = ctx.createGain();
-                    osc.type = 'triangle';
-                    osc.frequency.setValueAtTime(freq, now + start);
-                    gain.gain.setValueAtTime(0.001, now + start);
-                    gain.gain.linearRampToValueAtTime(0.42, now + start + 0.02);
-                    gain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
-                    osc.connect(gain);
-                    gain.connect(ctx.destination);
-                    osc.start(now + start);
-                    osc.stop(now + start + dur + 0.02);
-                });
-            };
-            if (ctx.state === 'suspended') {
-                ctx.resume().then(triggerRing).catch(() => {});
-            } else {
+    const playWebAudioFallback = () => {
+        const ctx = getSharedAudioContext();
+        if (!ctx) return false;
+        const triggerRing = () => {
+            const now = ctx.currentTime;
+            const notes = [
+                { freq: 659.25, start: 0.0, dur: 0.22 },   // E5
+                { freq: 880.0, start: 0.16, dur: 0.30 },   // A5
+                { freq: 659.25, start: 0.52, dur: 0.22 },  // E5
+                { freq: 1046.5, start: 0.68, dur: 0.42 },  // C6
+            ];
+            notes.forEach(({ freq, start, dur }) => {
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(freq, now + start);
+                gain.gain.setValueAtTime(0.001, now + start);
+                gain.gain.linearRampToValueAtTime(0.45, now + start + 0.02);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(now + start);
+                osc.stop(now + start + dur + 0.02);
+            });
+        };
+        if (ctx.state === 'running') {
+            triggerRing();
+            return true;
+        }
+        ctx.resume().then(() => {
+            if (ctx.state === 'running') {
+                audioUnlockedRef.current = true;
+                setAudioUnlocked(true);
                 triggerRing();
             }
-        } catch (e) {}
+        }).catch(() => {});
+        return false;
+    };
+
+    const playChime = (isUserTest = false) => {
+        try {
+            if (isUserTest) {
+                // Di klik tombol Tes/Aktifkan Suara, cukup resume Web Audio; HTML5 audio akan diputar langsung dengan suara (tanpa pause)
+                try {
+                    const ctx = getSharedAudioContext();
+                    if (ctx && ctx.state === 'suspended') {
+                        ctx.resume().catch(() => {});
+                    }
+                } catch (_) {}
+            }
+            // Prioritas 1: HTML5 WAV Audio (paling konsisten di Safari macOS/iOS & Chrome)
+            const audio = getAlertAudioElement();
+            if (audio) {
+                isPlayingAlertRef.current = true;
+                audio.muted = false;
+                audio.volume = 1.0;
+                audio.currentTime = 0;
+                audio.onended = () => { isPlayingAlertRef.current = false; };
+                const playPromise = audio.play();
+                if (playPromise && typeof playPromise.then === 'function') {
+                    playPromise.then(() => {
+                        audioUnlockedRef.current = true;
+                        setAudioUnlocked(true);
+                    }).catch(() => {
+                        isPlayingAlertRef.current = false;
+                        // Fallback ke Web Audio API jika HTML5 Audio ditolak Safari
+                        const ok = playWebAudioFallback();
+                        if (!ok && !isUserTest && !audioUnlockedRef.current) {
+                            toast('Klik tombol "Aktifkan Suara" di kanan atas agar bel pesanan berbunyi di Safari.', {
+                                icon: '🔇',
+                                duration: 5000,
+                            });
+                        }
+                    });
+                    return;
+                }
+                isPlayingAlertRef.current = false;
+            }
+            playWebAudioFallback();
+        } catch (e) {
+            try { playWebAudioFallback(); } catch (_) {}
+        }
     };
 
     const checkPrintAgent = async () => {
@@ -1200,6 +1321,8 @@ export default function POSPage() {
     };
 
     const fetchActiveMobileOrders = async (isSilent = false) => {
+        if (isFetchingMobileRef.current) return;
+        isFetchingMobileRef.current = true;
         try {
             if (!isSilent) setMobileOrdersLoading(true);
             const userBranchId = typeof window !== 'undefined' ? localStorage.getItem('userBranchId') : null;
@@ -1214,7 +1337,7 @@ export default function POSPage() {
             } else {
                 const trulyNewIds = incomingIds.filter((id: number) => !seenMobileOrderIdsRef.current.has(id));
                 trulyNewIds.forEach((id: number) => seenMobileOrderIdsRef.current.add(id));
-                if (isSilent && trulyNewIds.length > 0) {
+                if (trulyNewIds.length > 0) {
                     playChime();
                     toast.success(`Ada ${trulyNewIds.length} pesanan baru dari Mobile Order / Web!`, {
                         icon: '🔔',
@@ -1233,6 +1356,7 @@ export default function POSPage() {
         } catch (e) {
             if (!isSilent) console.error("Gagal mengambil pesanan mobile aktif:", e);
         } finally {
+            isFetchingMobileRef.current = false;
             if (!isSilent) setMobileOrdersLoading(false);
         }
     };
@@ -1349,14 +1473,18 @@ export default function POSPage() {
         }
     };
 
-    // Auto-sync polling every 15 detik dari tablet satelit & pesanan mobile online (hanya saat tab aktif)
+    // Auto-sync polling pesanan mobile online setiap 5 detik (dan pending bills setiap 15 detik)
     useEffect(() => {
         fetchActiveMobileOrders(true);
+        let tick = 0;
         const timer = setInterval(() => {
             if (typeof document !== 'undefined' && document.hidden) return;
-            fetchPendingBills(true);
+            tick += 1;
             fetchActiveMobileOrders(true);
-        }, 15000);
+            if (tick % 3 === 0) {
+                fetchPendingBills(true);
+            }
+        }, 5000);
         const onVisible = () => {
             if (typeof document !== 'undefined' && !document.hidden) {
                 fetchPendingBills(true);
@@ -2207,6 +2335,22 @@ export default function POSPage() {
                                             {pendingBills.length}
                                         </span>
                                     )}
+                                </button>
+                                <button
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        playChime(true);
+                                        toast.success('Suara notifikasi pesanan aktif!', { icon: '🔊', duration: 2500 });
+                                    }}
+                                    title={audioUnlocked ? "Suara Notifikasi Aktif (Klik untuk Tes)" : "Klik sekali untuk mengaktifkan suara notifikasi di Safari/Browser"}
+                                    className={`flex items-center gap-1.5 px-3 py-2 border rounded-xl text-[10px] font-black uppercase tracking-wider italic transition-all active:scale-95 whitespace-nowrap shadow-md ${
+                                        audioUnlocked
+                                            ? 'bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/30 text-emerald-400 shadow-emerald-500/10'
+                                            : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300 shadow-amber-500/15 animate-pulse'
+                                    }`}
+                                >
+                                    {audioUnlocked ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                                    <span>{audioUnlocked ? "Suara Aktif" : "Aktifkan Suara"}</span>
                                 </button>
                                 <button
                                     onClick={() => { fetchActiveMobileOrders(); setShowMobileOrdersModal(true); }}
@@ -4438,8 +4582,9 @@ export default function POSPage() {
                             </div>
                             <div className="flex items-center gap-2">
                                 <button
-                                    onClick={() => {
-                                        playChime();
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        playChime(true);
                                         toast.success('Suara notifikasi POS aktif!', { icon: '🔊', duration: 2500 });
                                     }}
                                     title="Tes Suara Notifikasi"
