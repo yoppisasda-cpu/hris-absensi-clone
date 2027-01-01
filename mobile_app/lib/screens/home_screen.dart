@@ -71,13 +71,8 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final tokenData = await _apiService.getAivolaGoLaunchToken();
       final token = tokenData['token']?.toString();
-      final companyId = tokenData['companyId'];
       if (token != null && token.isNotEmpty) {
-        final queryParams = <String, String>{
-          'empToken': token,
-          if (companyId != null) 'tenant': companyId.toString(),
-        };
-        uri = Uri.https('order.aivola.id', '/', queryParams);
+        uri = Uri.https('order.aivola.id', '/', {'empToken': token});
       }
     } catch (_) {
       // Fallback aman ke URL utama Aivola GO jika gagal mengambil token karyawan

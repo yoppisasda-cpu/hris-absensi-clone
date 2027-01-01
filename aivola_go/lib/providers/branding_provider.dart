@@ -462,6 +462,7 @@ class BrandingProvider with ChangeNotifier {
     _paymentInstructions = paymentInstructions;
     
     if (_selectedMerchantId != null) {
+      await refreshEmployeeSessionStatus();
       fetchLatestMerchantInfo(_selectedMerchantId!);
       fetchBankAccounts(_selectedMerchantId!);
       fetchBanners();

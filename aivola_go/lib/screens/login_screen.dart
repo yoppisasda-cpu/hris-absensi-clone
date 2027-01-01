@@ -82,17 +82,13 @@ class _LoginScreenState extends State<LoginScreen> {
 
     int? effectiveTenantId = tenantParam != null ? int.tryParse(tenantParam) : null;
 
-    // Hybrid Shortcut dari aplikasi karyawan Aivola: tukar empToken (15m) -> sesi 2 jam
+    // Hybrid Shortcut dari aplikasi karyawan Aivola: tukar empToken (15m) -> sesi 2 jam, lalu arahkan ke Switch Brand
     if (empTokenParam != null && empTokenParam.isNotEmpty) {
       final empRes = await ApiService.exchangeEmployeeLaunchToken(
         empTokenParam,
         merchantId: effectiveTenantId,
       );
-      if (empRes['success'] == true) {
-        if (effectiveTenantId == null && empRes['employeeCompanyId'] != null) {
-          effectiveTenantId = empRes['employeeCompanyId'] as int;
-        }
-      } else {
+      if (empRes['success'] != true) {
         await ApiService.clearEmployeeSession();
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -105,13 +101,26 @@ class _LoginScreenState extends State<LoginScreen> {
           );
         }
       }
-      // Hapus empToken dari address bar browser agar tidak mudah dibagikan/bocor
+      // Hapus empToken (dan tenant dari build lama bila tanpa QR meja) dari address bar browser
       if (kIsWeb) {
         try {
           final cleanParams = Map<String, String>.from(queryParams)..remove('empToken');
+          if (tableParam == null) {
+            cleanParams.remove('tenant');
+          }
           final cleanQuery = cleanParams.isNotEmpty ? '?${Uri(queryParameters: cleanParams).query}' : '';
           html.window.history.replaceState(null, '', '/$cleanQuery');
         } catch (_) {}
+      }
+
+      // Masuk ke halaman Switch Brand (Pilih Toko) agar karyawan bebas pilih brand/outlet, kecuali jika scan QR Meja
+      if (tableParam == null) {
+        if (mounted) {
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute(builder: (context) => MerchantSelectionScreen()),
+          );
+        }
+        return;
       }
     }
 

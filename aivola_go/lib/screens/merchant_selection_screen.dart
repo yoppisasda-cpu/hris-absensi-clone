@@ -24,11 +24,25 @@ class _MerchantSelectionScreenState extends State<MerchantSelectionScreen> {
   String _searchQuery = "";
   final TextEditingController _searchController = TextEditingController();
   bool _isSortingByDistance = false;
+  String? _employeeSessionName;
+  int _employeeRemainingMinutes = 0;
 
   @override
   void initState() {
     super.initState();
+    _loadEmployeeSession();
     _fetchMerchants();
+  }
+
+  Future<void> _loadEmployeeSession() async {
+    final empSession = await ApiService.getValidEmployeeSession();
+    if (!mounted) return;
+    if (empSession != null) {
+      setState(() {
+        _employeeSessionName = empSession['name']?.toString();
+        _employeeRemainingMinutes = (empSession['remainingMinutes'] as num?)?.toInt() ?? 0;
+      });
+    }
   }
 
   @override
@@ -220,7 +234,35 @@ class _MerchantSelectionScreenState extends State<MerchantSelectionScreen> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 20),
+                  if (_employeeSessionName != null) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFECFDF5),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0xFFA7F3D0)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.verified_user_rounded, color: Color(0xFF059669), size: 18),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              "Mode Karyawan Aktif • $_employeeSessionName (Sisa ~$_employeeRemainingMinutes menit)",
+                              style: const TextStyle(
+                                color: Color(0xFF065F46),
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
                   // Search Bar & Location
                   Row(
                     children: [
