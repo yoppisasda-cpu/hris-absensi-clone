@@ -66,9 +66,20 @@ class _CartScreenState extends State<CartScreen> {
       }
 
       if (merchantId != null) {
-        branding.fetchLatestMerchantInfo(merchantId);
+        branding.fetchLatestMerchantInfo(merchantId).then((_) {
+          if (mounted) {
+            cart.setLoyaltyConfig(
+              redeemValue: branding.pointsRedeemValue,
+              earnRatio: branding.pointsEarnRatio,
+            );
+          }
+        });
         branding.fetchBankAccounts(merchantId);
         branding.fetchVouchers();
+        cart.setLoyaltyConfig(
+          redeemValue: branding.pointsRedeemValue,
+          earnRatio: branding.pointsEarnRatio,
+        );
         cart.refreshPoints(merchantId: merchantId);
       }
       // Sesuaikan default delivery method
@@ -637,16 +648,16 @@ class _CartScreenState extends State<CartScreen> {
     if (cartProvider.availablePoints <= 0) {
       return const SizedBox.shrink();
     }
-    final remainingAfterVoucher = (cartProvider.subtotal - cartProvider.discountAmount).round();
-    final int previewPoints = remainingAfterVoucher <= 0
-        ? 0
-        : (cartProvider.availablePoints > remainingAfterVoucher
-            ? remainingAfterVoucher
-            : cartProvider.availablePoints);
+    final int previewPoints = cartProvider.previewPointsToUse;
+    final double previewDiscount = cartProvider.previewPointsDiscount;
+    final double redeemRate = cartProvider.pointsRedeemValue;
     final formattedSaldo = NumberFormat.decimalPattern('id').format(cartProvider.availablePoints);
     final formattedUse = NumberFormat.decimalPattern('id').format(
       cartProvider.isUsingPoints ? cartProvider.effectivePointsToUse : previewPoints,
     );
+    final String rateHint = redeemRate > 1
+        ? " (1 Poin = ${CurrencyFormat.convertToIdr(redeemRate, 0)})"
+        : "";
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -681,13 +692,15 @@ class _CartScreenState extends State<CartScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      "Saldo $formattedSaldo Poin",
+                      "Saldo $formattedSaldo Poin$rateHint",
                       style: const TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold),
                     ),
                     Text(
                       cartProvider.isUsingPoints
                           ? "Terpakai $formattedUse Poin • Hemat ${CurrencyFormat.convertToIdr(cartProvider.pointsDiscount, 0)}"
-                          : "Bisa pakai $formattedUse Poin (Hemat ${CurrencyFormat.convertToIdr(previewPoints, 0)})",
+                          : (previewPoints > 0
+                              ? "Bisa pakai $formattedUse Poin (Hemat ${CurrencyFormat.convertToIdr(previewDiscount, 0)})"
+                              : "Minimal belanja ${CurrencyFormat.convertToIdr(redeemRate, 0)} untuk tukar poin"),
                       style: TextStyle(
                         color: cartProvider.isUsingPoints ? const Color(0xFF047857) : const Color(0xFF64748B),
                         fontSize: 12,

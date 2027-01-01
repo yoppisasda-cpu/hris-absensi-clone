@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import axios from 'axios';
 import type { Express, Request, Response, RequestHandler } from 'express';
 import type { PrismaClient } from '@prisma/client';
+import { awardSaleLoyaltyPoints, revertSaleLoyaltyPoints } from './loyaltyPoints';
 
 export interface MidtransCompanyFields {
   paymentGateway?: string | null;
@@ -614,22 +615,14 @@ export const registerMidtransRoutes = (
           });
           didTransitionToPaid = true;
 
-          if (freshSale.status === 'PENDING' && freshSale.customerId) {
-            const earnedPoints = Math.floor(Number(freshSale.totalAmount) / 1000);
-            if (earnedPoints > 0) {
-              await tx.customer.update({
-                where: { id: freshSale.customerId },
-                data: { points: { increment: earnedPoints }, totalSpent: { increment: Number(freshSale.totalAmount) } }
-              });
-              await tx.pointHistory.create({
-                data: {
-                  customerId: freshSale.customerId,
-                  amount: earnedPoints,
-                  type: 'EARN',
-                  description: `Poin dari pesanan ${freshSale.invoiceNumber}`
-                }
-              });
-            }
+          if (freshSale.customerId) {
+            await awardSaleLoyaltyPoints(tx, {
+              tenantId: freshSale.companyId,
+              customerId: freshSale.customerId,
+              saleId: freshSale.id,
+              saleAmount: Number(freshSale.totalAmount),
+              invoiceNumber: freshSale.invoiceNumber
+            });
           }
 
           if (targetAccountId) {
@@ -702,23 +695,7 @@ export const registerMidtransRoutes = (
           });
           didCancel = true;
 
-          const pointHistories = await tx.pointHistory.findMany({
-            where: { description: { contains: freshSale.invoiceNumber } }
-          });
-          for (const ph of pointHistories) {
-            if (ph.type === 'REDEEM') {
-              await tx.customer.update({
-                where: { id: ph.customerId },
-                data: { points: { increment: ph.amount } }
-              });
-            } else if (ph.type === 'EARN') {
-              await tx.customer.update({
-                where: { id: ph.customerId },
-                data: { points: { decrement: ph.amount } }
-              });
-            }
-          }
-          await tx.pointHistory.deleteMany({ where: { description: { contains: freshSale.invoiceNumber } } });
+          await revertSaleLoyaltyPoints(tx, freshSale.companyId, freshSale.invoiceNumber);
 
           for (const item of freshSale.SaleItem) {
             if (!item.productId) continue;
@@ -991,22 +968,14 @@ export const registerMidtransRoutes = (
             });
             didTransition = true;
 
-            if (freshSale.status === 'PENDING' && freshSale.customerId) {
-              const earnedPoints = Math.floor(Number(freshSale.totalAmount) / 1000);
-              if (earnedPoints > 0) {
-                await tx.customer.update({
-                  where: { id: freshSale.customerId },
-                  data: { points: { increment: earnedPoints }, totalSpent: { increment: Number(freshSale.totalAmount) } }
-                });
-                await tx.pointHistory.create({
-                  data: {
-                    customerId: freshSale.customerId,
-                    amount: earnedPoints,
-                    type: 'EARN',
-                    description: `Poin dari pesanan ${freshSale.invoiceNumber}`
-                  }
-                });
-              }
+            if (freshSale.customerId) {
+              await awardSaleLoyaltyPoints(tx, {
+                tenantId: freshSale.companyId,
+                customerId: freshSale.customerId,
+                saleId: freshSale.id,
+                saleAmount: Number(freshSale.totalAmount),
+                invoiceNumber: freshSale.invoiceNumber
+              });
             }
 
             if (targetAccountId) {
@@ -1083,17 +1052,7 @@ export const registerMidtransRoutes = (
           });
           didCancel = true;
 
-          const pointHistories = await tx.pointHistory.findMany({
-            where: { description: { contains: freshSale.invoiceNumber } }
-          });
-          for (const ph of pointHistories) {
-            if (ph.type === 'REDEEM') {
-              await tx.customer.update({ where: { id: ph.customerId }, data: { points: { increment: ph.amount } } });
-            } else if (ph.type === 'EARN') {
-              await tx.customer.update({ where: { id: ph.customerId }, data: { points: { decrement: ph.amount } } });
-            }
-          }
-          await tx.pointHistory.deleteMany({ where: { description: { contains: freshSale.invoiceNumber } } });
+          await revertSaleLoyaltyPoints(tx, freshSale.companyId, freshSale.invoiceNumber);
 
           for (const item of freshSale.SaleItem) {
             if (!item.productId) continue;

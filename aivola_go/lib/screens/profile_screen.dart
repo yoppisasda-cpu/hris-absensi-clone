@@ -52,24 +52,46 @@ class _ProfileScreenState extends State<ProfileScreen> {
       _isMember = prefs.getBool('isMember') ?? false;
     });
 
-    // Fetch latest from API
+    // Fetch latest from API (mendukung login pelanggan/user maupun sesi Hybrid Karyawan)
     try {
-      final res = await ApiService.get('/customers/me');
-      if (res.statusCode == 200) {
-        final data = res.data;
-        setState(() {
-          _userName = data['name'] ?? _userName;
-          _userEmail = data['email'] ?? _userEmail;
-          _points = (data['points'] ?? 0).toInt();
-          _isMember = data['isMember'] ?? _isMember;
-          _customerId = data['id'];
-        });
+      final token = prefs.getString('token');
+      final merchantId = prefs.getInt('selectedMerchantId');
+      if (token != null && token.isNotEmpty) {
+        final res = await ApiService.get(
+          '/customers/me',
+          headers: merchantId != null ? {'x-tenant-id': merchantId.toString()} : null,
+        );
+        if (res.statusCode == 200 && res.data != null) {
+          final data = res.data;
+          if (!mounted) return;
+          setState(() {
+            _userName = data['name'] ?? _userName;
+            _userEmail = data['email'] ?? _userEmail;
+            _points = ((data['points'] ?? 0) as num).toInt();
+            _isMember = data['isMember'] ?? _isMember;
+            _customerId = data['id'];
+          });
 
-        // Update cache
-        await prefs.setString('userName', _userName);
-        await prefs.setString('userEmail', _userEmail);
-        await prefs.setInt('userPoints', _points);
-        await prefs.setBool('isMember', _isMember);
+          // Update cache
+          await prefs.setString('userName', _userName);
+          await prefs.setString('userEmail', _userEmail);
+          await prefs.setInt('userPoints', _points);
+          await prefs.setBool('isMember', _isMember);
+          return;
+        }
+      }
+
+      // Fallback untuk sesi Hybrid Karyawan (tanpa login manual di Aivola GO)
+      final empSession = await ApiService.getValidEmployeeSession(forMerchantId: merchantId);
+      if (empSession != null) {
+        final liveEmpPts = await ApiService.fetchEmployeePoints(merchantId: merchantId);
+        if (!mounted) return;
+        setState(() {
+          _userName = empSession['name']?.toString() ?? _userName;
+          _points = liveEmpPts ?? prefs.getInt('emp_points') ?? _points;
+          _isMember = true;
+          _customerId = prefs.getInt('emp_customer_id') ?? _customerId;
+        });
       }
     } catch (e) {
       print("Error fetching profile: $e");

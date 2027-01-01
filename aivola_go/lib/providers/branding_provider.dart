@@ -52,6 +52,8 @@ class BrandingProvider with ChangeNotifier {
   String _platformFeeType = 'FLAT';
   double _platformFeeValue = 1000.0;
   double? _platformFeeMax;
+  double _pointsEarnRatio = 0.0;
+  double _pointsRedeemValue = 1.0;
   bool _hasEmployeeSession = false;
   String? _employeeSessionName;
   int _employeeSessionRemainingMinutes = 0;
@@ -80,6 +82,8 @@ class BrandingProvider with ChangeNotifier {
   String get platformFeeType => _platformFeeType;
   double get platformFeeValue => _platformFeeValue;
   double? get platformFeeMax => _platformFeeMax;
+  double get pointsEarnRatio => _pointsEarnRatio;
+  double get pointsRedeemValue => _pointsRedeemValue;
   bool get hasEmployeeSession => _hasEmployeeSession;
   String? get employeeSessionName => _employeeSessionName;
   int get employeeSessionRemainingMinutes => _employeeSessionRemainingMinutes;
@@ -177,6 +181,9 @@ class BrandingProvider with ChangeNotifier {
     _platformFeeValue = prefs.getDouble('platformFeeValue') ?? 1000.0;
     final cachedMax = prefs.getDouble('platformFeeMax');
     _platformFeeMax = (cachedMax != null && cachedMax > 0) ? cachedMax : null;
+    _pointsEarnRatio = prefs.getDouble('pointsEarnRatio') ?? 0.0;
+    final cachedRedeem = prefs.getDouble('pointsRedeemValue');
+    _pointsRedeemValue = (cachedRedeem != null && cachedRedeem > 0) ? cachedRedeem : 1.0;
 
     if (primary != null) {
       _primaryColor = Color(int.parse(primary.replaceFirst('#', '0xFF')));
@@ -229,6 +236,9 @@ class BrandingProvider with ChangeNotifier {
         _platformFeeType = (data['platformFeeType'] ?? 'FLAT').toString();
         _platformFeeValue = ((data['platformFeeValue'] ?? 1000) as num).toDouble();
         _platformFeeMax = data['platformFeeMax'] != null ? (data['platformFeeMax'] as num).toDouble() : null;
+        _pointsEarnRatio = ((data['pointsEarnRatio'] ?? 0) as num).toDouble();
+        final fetchedRedeem = ((data['pointsRedeemValue'] ?? 1) as num).toDouble();
+        _pointsRedeemValue = fetchedRedeem > 0 ? fetchedRedeem : 1.0;
         
         print("DEBUG BrandingProvider: Fetched data for $merchantId. qrisUrl=${data['qrisUrl']}, xenditEnabled=$_xenditEnabled, allowDineIn=${data['allowDineIn']}");
         
@@ -269,6 +279,8 @@ class BrandingProvider with ChangeNotifier {
         } else {
           await prefs.remove('platformFeeMax');
         }
+        await prefs.setDouble('pointsEarnRatio', _pointsEarnRatio);
+        await prefs.setDouble('pointsRedeemValue', _pointsRedeemValue);
         
         notifyListeners();
       }
@@ -355,6 +367,8 @@ class BrandingProvider with ChangeNotifier {
     await prefs.remove('platformFeeType');
     await prefs.remove('platformFeeValue');
     await prefs.remove('platformFeeMax');
+    await prefs.remove('pointsEarnRatio');
+    await prefs.remove('pointsRedeemValue');
     
     _selectedMerchantId = null;
     _selectedMerchantName = null;
@@ -376,6 +390,8 @@ class BrandingProvider with ChangeNotifier {
     _platformFeeType = 'FLAT';
     _platformFeeValue = 1000.0;
     _platformFeeMax = null;
+    _pointsEarnRatio = 0.0;
+    _pointsRedeemValue = 1.0;
     _qrisUrl = null;
     _paymentInstructions = null;
     _bankAccounts = [];
@@ -430,6 +446,8 @@ class BrandingProvider with ChangeNotifier {
       _platformFeeType = 'FLAT';
       _platformFeeValue = 1000.0;
       _platformFeeMax = null;
+      _pointsEarnRatio = 0.0;
+      _pointsRedeemValue = 1.0;
       _allowCashPayment = true;
       _allowBankTransfer = true;
       _allowQrisPayment = true;
@@ -442,6 +460,8 @@ class BrandingProvider with ChangeNotifier {
       await prefs.setBool('xenditEnabled', false);
       await prefs.remove('qrisUrl');
       await prefs.remove('paymentInstructions');
+      await prefs.remove('pointsEarnRatio');
+      await prefs.remove('pointsRedeemValue');
     }
 
     _primaryColor = Color(int.parse(primaryHex.replaceFirst('#', '0xFF')));

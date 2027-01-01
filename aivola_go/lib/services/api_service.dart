@@ -164,6 +164,14 @@ class ApiService {
         if (data['customerId'] != null) {
           await prefs.setInt('emp_customer_id', (data['customerId'] as num).toInt());
         }
+        if (data['pointsRedeemValue'] != null) {
+          final rv = (data['pointsRedeemValue'] as num).toDouble();
+          if (rv > 0) await prefs.setDouble('pointsRedeemValue', rv);
+        }
+        if (data['pointsEarnRatio'] != null) {
+          final er = (data['pointsEarnRatio'] as num).toDouble();
+          await prefs.setDouble('pointsEarnRatio', er >= 0 ? er : 0.0);
+        }
         return pts;
       }
       return null;
@@ -235,6 +243,8 @@ class ApiService {
     required String password,
   }) async {
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final selectedMerchantId = prefs.getInt('selectedMerchantId');
       final response = await http.post(
         Uri.parse("$baseUrl/customer/register"),
         headers: {"Content-Type": "application/json"},
@@ -243,16 +253,19 @@ class ApiService {
           "email": email,
           "phone": phone,
           "password": password,
+          if (selectedMerchantId != null) "companyId": selectedMerchantId,
         }),
       );
       final data = jsonDecode(response.body);
       if (response.statusCode == 201) {
-        // Auto-save token & user data
-        final prefs = await SharedPreferences.getInstance();
+        // Auto-save token & user data (termasuk saldo poin member lama POS yang baru diklaim)
         await prefs.setString('token', data['token']);
         await prefs.setInt('customerId', data['customer']['id']);
         await prefs.setString('userName', data['customer']['name']);
         await prefs.setString('userEmail', data['customer']['email']);
+        final pts = (data['customer']['points'] as num?)?.toInt() ?? 0;
+        await prefs.setInt('userPoints', pts < 0 ? 0 : pts);
+        await prefs.setBool('isMember', data['customer']['isMember'] ?? true);
         return {"success": true, "data": data};
       }
       return {"success": false, "message": data['error'] ?? "Pendaftaran gagal"};
@@ -555,11 +568,15 @@ class ApiService {
   static Future<ApiResponse> get(String path, {Map<String, String>? headers}) async {
     try {
       final token = await getToken();
+      final prefs = await SharedPreferences.getInstance();
+      final selectedMerchantId = prefs.getInt('selectedMerchantId');
       final response = await http.get(
         Uri.parse("$baseUrl$path"),
         headers: {
           if (token != null) "Authorization": "Bearer $token",
+          if (selectedMerchantId != null) "x-tenant-id": selectedMerchantId.toString(),
           "Content-Type": "application/json",
+          if (headers != null) ...headers,
         },
       );
       return ApiResponse(
@@ -575,10 +592,13 @@ class ApiService {
   static Future<ApiResponse> post(String path, dynamic body) async {
     try {
       final token = await getToken();
+      final prefs = await SharedPreferences.getInstance();
+      final selectedMerchantId = prefs.getInt('selectedMerchantId');
       final response = await http.post(
         Uri.parse("$baseUrl$path"),
         headers: {
           if (token != null) "Authorization": "Bearer $token",
+          if (selectedMerchantId != null) "x-tenant-id": selectedMerchantId.toString(),
           "Content-Type": "application/json",
         },
         body: jsonEncode(body),
@@ -596,10 +616,13 @@ class ApiService {
   static Future<ApiResponse> patch(String path, dynamic body) async {
     try {
       final token = await getToken();
+      final prefs = await SharedPreferences.getInstance();
+      final selectedMerchantId = prefs.getInt('selectedMerchantId');
       final response = await http.patch(
         Uri.parse("$baseUrl$path"),
         headers: {
           if (token != null) "Authorization": "Bearer $token",
+          if (selectedMerchantId != null) "x-tenant-id": selectedMerchantId.toString(),
           "Content-Type": "application/json",
         },
         body: jsonEncode(body),
@@ -617,10 +640,13 @@ class ApiService {
   static Future<ApiResponse> delete(String path) async {
     try {
       final token = await getToken();
+      final prefs = await SharedPreferences.getInstance();
+      final selectedMerchantId = prefs.getInt('selectedMerchantId');
       final response = await http.delete(
         Uri.parse("$baseUrl$path"),
         headers: {
           if (token != null) "Authorization": "Bearer $token",
+          if (selectedMerchantId != null) "x-tenant-id": selectedMerchantId.toString(),
           "Content-Type": "application/json",
         },
       );
@@ -686,14 +712,33 @@ class ApiService {
   static Future<List<dynamic>> fetchPointHistory() async {
     try {
       final token = await getToken();
-      final response = await http.get(
-        Uri.parse("$baseUrl/customers/me/points"),
-        headers: {
-          "Authorization": "Bearer $token",
-          "Content-Type": "application/json",
-        },
-      );
-      if (response.statusCode == 200) return jsonDecode(response.body);
+      final prefs = await SharedPreferences.getInstance();
+      final selectedMerchantId = prefs.getInt('selectedMerchantId');
+      if (token != null && token.isNotEmpty) {
+        final response = await http.get(
+          Uri.parse("$baseUrl/customers/me/points"),
+          headers: {
+            "Authorization": "Bearer $token",
+            if (selectedMerchantId != null) "x-tenant-id": selectedMerchantId.toString(),
+            "Content-Type": "application/json",
+          },
+        );
+        if (response.statusCode == 200) return jsonDecode(response.body);
+      }
+
+      // Fallback untuk sesi Hybrid Karyawan (tanpa login manual di Aivola GO)
+      final empSession = await getValidEmployeeSession(forMerchantId: selectedMerchantId);
+      if (empSession != null && empSession['token'] != null) {
+        final query = selectedMerchantId != null ? '?merchantId=$selectedMerchantId' : '';
+        final response = await http.get(
+          Uri.parse("$baseUrl/public/aivola-go/employee-points/history$query"),
+          headers: {
+            "x-employee-session": empSession['token'].toString(),
+            "Content-Type": "application/json",
+          },
+        );
+        if (response.statusCode == 200) return jsonDecode(response.body);
+      }
       return [];
     } catch (e) {
       print("Error fetching point history: $e");
@@ -704,10 +749,13 @@ class ApiService {
   static Future<List<dynamic>> fetchClaimedVouchers() async {
     try {
       final token = await getToken();
+      final prefs = await SharedPreferences.getInstance();
+      final selectedMerchantId = prefs.getInt('selectedMerchantId');
       final response = await http.get(
         Uri.parse("$baseUrl/customers/me/vouchers"),
         headers: {
-          "Authorization": "Bearer $token",
+          if (token != null) "Authorization": "Bearer $token",
+          if (selectedMerchantId != null) "x-tenant-id": selectedMerchantId.toString(),
           "Content-Type": "application/json",
         },
       );
@@ -722,10 +770,13 @@ class ApiService {
   static Future<bool> claimVoucher(int voucherId) async {
     try {
       final token = await getToken();
+      final prefs = await SharedPreferences.getInstance();
+      final selectedMerchantId = prefs.getInt('selectedMerchantId');
       final response = await http.post(
         Uri.parse("$baseUrl/vouchers/$voucherId/claim"),
         headers: {
-          "Authorization": "Bearer $token",
+          if (token != null) "Authorization": "Bearer $token",
+          if (selectedMerchantId != null) "x-tenant-id": selectedMerchantId.toString(),
           "Content-Type": "application/json",
         },
       );

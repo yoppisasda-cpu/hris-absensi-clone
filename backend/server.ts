@@ -5,6 +5,15 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { resolveMidtransConfig, calculatePlatformFee, resolveActiveGateway, createMidtransSnapTransaction, registerMidtransRoutes } from './src/lib/midtrans';
 import { verifyActiveEmployeeGoSession, ensureEmployeeCustomer, fetchActiveEmployeeVouchers, registerEmployeeGoRoutes } from './src/lib/employeeGo';
+import {
+  resolveCompanyLoyaltyConfig,
+  calculateRedeemPoints,
+  syncCustomerPointsAcrossFranchise,
+  awardSaleLoyaltyPoints,
+  resolveScopedCustomerForTenant,
+  resolveAuthenticatedCustomer,
+  normalizePhoneCandidates
+} from './src/lib/loyaltyPoints';
 
 // --- INITIALIZE ENVIRONMENT FIRST ---
 dotenv.config({ path: path.resolve(__dirname, '.env') });
@@ -1121,7 +1130,7 @@ const tenantMiddleware = async (req: Request, res: Response, next: NextFunction)
     try {
       const decoded = jwt.verify(token, JWT_SECRET) as any;
       (req as any).tenantId = Number(decoded.companyId);
-      (req as any).userId = Number(decoded.userId);
+      (req as any).userId = Number(decoded.userId || decoded.customerId);
       (req as any).userRole = decoded.role;
       (req as any).primaryCompanyId = Number(decoded.companyId);
 
@@ -2593,60 +2602,154 @@ app.post('/api/customer/reset-password', async (req: Request, res: Response) => 
   }
 });
 
-// 2. Register Customer with OTP verification
+// 2. Register Customer (termasuk aktivasi/klaim akun member lama dari POS Aivola)
 app.post('/api/customer/register', async (req: Request, res: Response) => {
   try {
-    const { name, email, phone, password } = req.body;
+    const { name, email, phone, password, companyId } = req.body;
 
     if (!name || !email || !phone || !password) {
       return res.status(400).json({ error: 'Semua field wajib diisi (Nama, Email, No HP, Password).' });
     }
 
+    const trimmedName = String(name).trim();
+    const trimmedEmail = String(email).trim().toLowerCase();
+    const trimmedPhone = String(phone).trim();
+    const phoneCandidates = normalizePhoneCandidates(trimmedPhone);
 
-    // Cek duplikasi email di Customer
-    const existingByEmail = await prisma.customer.findFirst({ where: { email: email.trim() } });
-    if (existingByEmail) return res.status(400).json({ error: 'Email sudah terdaftar.' });
-
-    // Cek duplikasi phone di Customer
-    const existingByPhone = await prisma.customer.findFirst({ where: { phone: phone.trim() } });
-    if (existingByPhone) return res.status(400).json({ error: 'Nomor HP sudah terdaftar.' });
-
-    // Buat customer baru (companyId = fallback ke company pertama jika ID 1 tidak ada)
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    let targetCompanyId = 1;
-    const checkCompany = await prisma.company.findUnique({ where: { id: 1 } });
-    if (!checkCompany) {
-      const firstCompany = await prisma.company.findFirst();
-      if (firstCompany) targetCompanyId = firstCompany.id;
+    // Cegah bentrok dengan akun karyawan/admin di tabel User (login memprioritaskan tabel User)
+    const existingStaffUser = await prisma.user.findFirst({
+      where: { email: { equals: trimmedEmail, mode: 'insensitive' } },
+      select: { id: true }
+    });
+    if (existingStaffUser) {
+      return res.status(400).json({ error: 'Email ini sudah terdaftar sebagai akun karyawan Aivola. Silakan langsung masuk dengan password Aivola Anda.' });
     }
 
-    const customer = await prisma.customer.create({
-      data: {
-        name: name.trim(),
-        email: email.trim(),
-        phone: phone.trim(),
-        password: hashedPassword,
-        companyId: targetCompanyId,
-        isActive: true,
-      }
-    });
+    // Cek seluruh profil Customer yg cocok (gunakan findMany agar tidak terkena PostgreSQL NULLS FIRST pada orderBy password)
+    const [emailMatches, phoneMatches] = await Promise.all([
+      prisma.customer.findMany({
+        where: { email: { equals: trimmedEmail, mode: 'insensitive' } },
+        orderBy: { points: 'desc' }
+      }),
+      phoneCandidates.length > 0
+        ? prisma.customer.findMany({
+            where: { phone: { in: phoneCandidates } },
+            orderBy: { points: 'desc' }
+          })
+        : Promise.resolve([])
+    ]);
 
-    // Auto-login: generate JWT
+    if (emailMatches.some((c: any) => Boolean(c.password))) {
+      return res.status(400).json({ error: 'Email sudah terdaftar. Silakan langsung masuk.' });
+    }
+    if (phoneMatches.some((c: any) => Boolean(c.password))) {
+      return res.status(400).json({ error: 'Nomor HP sudah terdaftar. Silakan langsung masuk.' });
+    }
+
+    const requestedCompId = Number(companyId) || 0;
+    const pickPreferred = (list: any[]) => {
+      if (list.length === 0) return null;
+      if (requestedCompId > 0) {
+        const sameComp = list.find((c: any) => c.companyId === requestedCompId);
+        if (sameComp) return sameComp;
+      }
+      return list[0];
+    };
+    const existingByEmail = pickPreferred(emailMatches);
+    const existingByPhone = pickPreferred(phoneMatches);
+
+    if (existingByEmail && existingByPhone && existingByEmail.id !== existingByPhone.id) {
+      // Izinkan jika keduanya memang profil sister dalam 1 franchise yg sama (HP/email sama)
+      const sameEmailInPhone = phoneMatches.some((c: any) => c.id === existingByEmail.id);
+      if (!sameEmailInPhone) {
+        return res.status(400).json({ error: 'Email dan nomor HP terdaftar pada profil member berbeda. Hubungi kasir untuk penyatuan akun.' });
+      }
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+    const existingPosMember = existingByPhone || existingByEmail;
+
+    let customer: any;
+    let claimedExistingMember = false;
+
+    if (existingPosMember) {
+      // Aktivasi/klaim akun member lama POS Aivola tanpa menghilangkan poin & riwayat!
+      customer = await prisma.customer.update({
+        where: { id: existingPosMember.id },
+        data: {
+          name: existingPosMember.name && existingPosMember.name.trim() ? existingPosMember.name : trimmedName,
+          email: existingPosMember.email && existingPosMember.email.trim() ? existingPosMember.email : trimmedEmail,
+          phone: existingPosMember.phone && existingPosMember.phone.trim() ? existingPosMember.phone : trimmedPhone,
+          password: hashedPassword,
+          isActive: true,
+          isMember: true,
+        }
+      });
+      claimedExistingMember = true;
+
+      // Pastikan poin tersinkron dengan profil sister di franchise yang sama
+      const scoped = await resolveScopedCustomerForTenant(prisma, {
+        baseCustomer: customer,
+        tenantId: customer.companyId,
+        createIfMissing: false
+      });
+      if (scoped.customer) {
+        customer = scoped.customer;
+      }
+      await syncCustomerPointsAcrossFranchise(
+        prisma,
+        customer.companyId,
+        customer.id,
+        customer.phone,
+        Number(customer.points) || 0
+      );
+      console.log(`[Customer Register] Claimed existing POS member #${customer.id} (${customer.email}) with ${customer.points} pts`);
+    } else {
+      let targetCompanyId = Number(companyId) || 1;
+      const checkCompany = await prisma.company.findUnique({ where: { id: targetCompanyId }, select: { id: true } });
+      if (!checkCompany) {
+        const firstCompany = await prisma.company.findFirst({ select: { id: true } });
+        if (firstCompany) targetCompanyId = firstCompany.id;
+      }
+
+      customer = await prisma.customer.create({
+        data: {
+          name: trimmedName,
+          email: trimmedEmail,
+          phone: trimmedPhone,
+          password: hashedPassword,
+          companyId: targetCompanyId,
+          isActive: true,
+          isMember: true,
+        }
+      });
+      console.log(`[Customer Register] New customer: ${customer.email}`);
+    }
+
+    // Auto-login: generate JWT menggunakan JWT_SECRET yang sama dengan tenantMiddleware & /api/auth/login
     const token = jwt.sign(
-      { customerId: customer.id, email: customer.email, role: 'CUSTOMER' },
-      process.env.JWT_SECRET || 'supersecretjwtkey',
-      { expiresIn: '30d' }
+      {
+        userId: customer.id,
+        customerId: customer.id,
+        companyId: customer.companyId,
+        email: customer.email,
+        name: customer.name,
+        role: 'CUSTOMER'
+      },
+      JWT_SECRET,
+      { expiresIn: '90d' }
     );
 
-    console.log(`[Customer Register] New customer: ${customer.email}`);
     res.status(201).json({
       token,
+      claimedExistingMember,
       customer: {
         id: customer.id,
         name: customer.name,
         email: customer.email,
         phone: customer.phone,
+        points: Math.max(0, Math.floor(Number(customer.points) || 0)),
+        isMember: Boolean(customer.isMember),
       }
     });
   } catch (error: any) {
@@ -2687,21 +2790,28 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
     let finalAuthData: any = null;
 
     if (!user) {
-      // Jika tidak ditemukan di User, cek di Customer (Aivola GO)
-      const customer = await prisma.customer.findFirst({
-        where: { email: { equals: trimmedEmail, mode: 'insensitive' } },
-        include: {
-          company: {
-            select: {
-              name: true,
-              logoUrl: true,
-              primaryColor: true,
-              secondaryColor: true,
-              plan: true,
-              addons: true
-            }
+      // Jika tidak ditemukan di User, cek di Customer (Aivola GO) — prioritaskan profil yang sudah memiliki password
+      const customerInclude = {
+        company: {
+          select: {
+            name: true,
+            logoUrl: true,
+            primaryColor: true,
+            secondaryColor: true,
+            plan: true,
+            addons: true
           }
         }
+      };
+      const customer = await prisma.customer.findFirst({
+        where: {
+          email: { equals: trimmedEmail, mode: 'insensitive' },
+          password: { not: null }
+        },
+        include: customerInclude
+      }) || await prisma.customer.findFirst({
+        where: { email: { equals: trimmedEmail, mode: 'insensitive' } },
+        include: customerInclude
       });
 
       if (!customer) {
@@ -2746,7 +2856,13 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       }
 
       const customer = await prisma.customer.findFirst({
-        where: { email: user.email }
+        where: {
+          OR: [
+            { phone: `EMP-${user.id}` },
+            ...(user.email ? [{ email: { equals: user.email, mode: 'insensitive' as const } }] : [])
+          ]
+        },
+        orderBy: [{ points: 'desc' }, { id: 'asc' }]
       });
 
       finalAuthData = {
@@ -3015,6 +3131,7 @@ app.get('/api/companies/public/:id', async (req: Request, res: Response) => {
     // Jangan pernah kirim secret key ke publik — cukup flag apakah Online Payment (Midtrans/Xendit) aktif
     const activeGateway = resolveActiveGateway(company, resolveXenditSecret);
     const onlinePaymentEnabled = activeGateway === 'MIDTRANS' || activeGateway === 'XENDIT';
+    const loyaltyConfig = await resolveCompanyLoyaltyConfig(prisma, companyId);
     const { xenditSecretKey, xenditMode, midtransServerKey, midtransAccountMode, ...publicCompany } = company;
     res.json({
       ...publicCompany,
@@ -3024,6 +3141,8 @@ app.get('/api/companies/public/:id', async (req: Request, res: Response) => {
       platformFeeType: company.platformFeeType || 'FLAT',
       platformFeeValue: Number(company.platformFeeValue ?? 1000),
       platformFeeMax: company.platformFeeMax ?? null,
+      pointsEarnRatio: loyaltyConfig.earnRatio,
+      pointsRedeemValue: loyaltyConfig.redeemValue,
       xenditEnabled: onlinePaymentEnabled
     });
   } catch (error) {
@@ -21290,38 +21409,43 @@ app.delete('/api/vouchers/:id', tenantMiddleware, async (req: Request, res: Resp
 
 // --- LOYALTY & MEMBERSHIP ENDPOINTS (Aivola GO) ---
 
-// Get current customer profile
+// Get current customer profile (mendukung Pelanggan Murni CUSTOMER maupun Karyawan/User)
 app.get('/api/customers/me', tenantMiddleware, async (req: Request, res: Response) => {
   try {
     const userId = Number((req as any).userId);
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
-    const user = await prisma.user.findUnique({ where: { id: userId } });
-    if (!user) return res.status(404).json({ error: 'User not found' });
+    const { customer, baseCustomer } = await resolveAuthenticatedCustomer(req, prisma, { createIfMissing: false });
+    const targetProfile = customer || baseCustomer;
+    if (!targetProfile) return res.status(404).json({ error: 'Customer profile not found' });
 
-    const customer = await prisma.customer.findFirst({ where: { email: user.email } });
-    if (!customer) return res.status(404).json({ error: 'Customer profile not found' });
+    const activeTenantId = Number((req as any).tenantId) || targetProfile.companyId;
+    const loyaltyCfg = await resolveCompanyLoyaltyConfig(prisma, activeTenantId);
+    const { password: _hiddenPwd, ...safeProfile } = targetProfile;
 
-    res.json(customer);
+    res.json({
+      ...safeProfile,
+      // Jika sedang membuka brand di luar grup franchise dan belum ada profil di brand tsb, poin brand tsb = 0
+      points: customer ? Math.max(0, Math.floor(Number(customer.points) || 0)) : 0,
+      pointsEarnRatio: loyaltyCfg.earnRatio,
+      pointsRedeemValue: loyaltyCfg.redeemValue
+    });
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch customer profile' });
   }
 });
 
-// Get current customer point history
+// Get current customer point history (gabungan POS + Aivola GO lintas cabang dalam 1 grup franchise)
 app.get('/api/customers/me/points', tenantMiddleware, async (req: Request, res: Response) => {
   try {
     const userId = Number((req as any).userId);
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
-    const user = await prisma.user.findUnique({ where: { id: userId } });
-    if (!user) return res.status(404).json({ error: 'User not found' });
-
-    const customer = await prisma.customer.findFirst({ where: { email: user.email } });
-    if (!customer) return res.json([]); // Return empty if no customer profile yet
+    const { sisterCustomerIds } = await resolveAuthenticatedCustomer(req, prisma, { createIfMissing: false });
+    if (sisterCustomerIds.length === 0) return res.json([]);
 
     const history = await prisma.pointHistory.findMany({
-      where: { customerId: customer.id },
+      where: { customerId: { in: sisterCustomerIds } },
       orderBy: { createdAt: 'desc' }
     });
     res.json(history);
@@ -21336,15 +21460,15 @@ app.get('/api/customers/me/vouchers', tenantMiddleware, async (req: Request, res
     const userId = Number((req as any).userId);
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
-    const user = await prisma.user.findUnique({ where: { id: userId } });
-    if (!user) return res.status(404).json({ error: 'User not found' });
-
-    const customer = await prisma.customer.findFirst({ where: { email: user.email } });
-    if (!customer) return res.json([]);
+    const { customer, baseCustomer, sisterCustomerIds } = await resolveAuthenticatedCustomer(req, prisma, { createIfMissing: false });
+    const idsToQuery = sisterCustomerIds.length > 0
+      ? sisterCustomerIds
+      : (baseCustomer ? [baseCustomer.id] : (customer ? [customer.id] : []));
+    if (idsToQuery.length === 0) return res.json([]);
 
     const claimed = await prisma.customerVoucher.findMany({
       where: {
-        customerId: customer.id,
+        customerId: { in: idsToQuery },
         isUsed: false,
         voucher: {
           isActive: true,
@@ -21367,14 +21491,14 @@ app.get('/api/customers/me/vouchers', tenantMiddleware, async (req: Request, res
 app.get('/api/customers/me/addresses', tenantMiddleware, async (req: Request, res: Response) => {
   try {
     const userId = Number((req as any).userId);
-    const user = await prisma.user.findUnique({ where: { id: userId } });
-    if (!user) return res.status(404).json({ error: 'User not found' });
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
-    const customer = await prisma.customer.findFirst({ where: { email: user.email } });
-    if (!customer) return res.json([]);
+    const { baseCustomer, customer } = await resolveAuthenticatedCustomer(req, prisma, { createIfMissing: false });
+    const owner = baseCustomer || customer;
+    if (!owner) return res.json([]);
 
     const addresses = await (prisma as any).customerAddress.findMany({
-      where: { customerId: customer.id },
+      where: { customerId: owner.id },
       orderBy: { isDefault: 'desc' }
     });
     res.json(addresses);
@@ -21387,25 +21511,25 @@ app.get('/api/customers/me/addresses', tenantMiddleware, async (req: Request, re
 app.post('/api/customers/me/addresses', tenantMiddleware, async (req: Request, res: Response) => {
   try {
     const userId = Number((req as any).userId);
-    const user = await prisma.user.findUnique({ where: { id: userId } });
-    if (!user) return res.status(404).json({ error: 'User not found' });
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
-    const customer = await prisma.customer.findFirst({ where: { email: user.email } });
-    if (!customer) return res.status(404).json({ error: 'Customer profile not found' });
+    const { baseCustomer, customer } = await resolveAuthenticatedCustomer(req, prisma, { createIfMissing: true });
+    const owner = baseCustomer || customer;
+    if (!owner) return res.status(404).json({ error: 'Customer profile not found' });
 
     const { label, recipientName, phoneNumber, fullAddress, isDefault } = req.body;
 
     // If this is the first address or set as default, unset other defaults
     if (isDefault) {
       await (prisma as any).customerAddress.updateMany({
-        where: { customerId: customer.id },
+        where: { customerId: owner.id },
         data: { isDefault: false }
       });
     }
 
     const address = await (prisma as any).customerAddress.create({
       data: {
-        customerId: customer.id,
+        customerId: owner.id,
         label,
         recipientName,
         phoneNumber,
@@ -21424,22 +21548,23 @@ app.post('/api/customers/me/addresses', tenantMiddleware, async (req: Request, r
 app.patch('/api/customers/me/addresses/:id', tenantMiddleware, async (req: Request, res: Response) => {
   try {
     const userId = Number((req as any).userId);
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
     const { id } = req.params;
     const { label, recipientName, phoneNumber, fullAddress, isDefault } = req.body;
 
-    const user = await prisma.user.findUnique({ where: { id: userId } });
-    const customer = await prisma.customer.findFirst({ where: { email: user?.email } });
-    if (!customer) return res.status(404).json({ error: 'Customer not found' });
+    const { baseCustomer, customer } = await resolveAuthenticatedCustomer(req, prisma, { createIfMissing: false });
+    const owner = baseCustomer || customer;
+    if (!owner) return res.status(404).json({ error: 'Customer not found' });
 
     if (isDefault) {
       await (prisma as any).customerAddress.updateMany({
-        where: { customerId: customer.id },
+        where: { customerId: owner.id },
         data: { isDefault: false }
       });
     }
 
     const updated = await (prisma as any).customerAddress.update({
-      where: { id: Number(id), customerId: customer.id },
+      where: { id: Number(id), customerId: owner.id },
       data: { label, recipientName, phoneNumber, fullAddress, isDefault }
     });
 
@@ -21453,14 +21578,15 @@ app.patch('/api/customers/me/addresses/:id', tenantMiddleware, async (req: Reque
 app.delete('/api/customers/me/addresses/:id', tenantMiddleware, async (req: Request, res: Response) => {
   try {
     const userId = Number((req as any).userId);
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
     const { id } = req.params;
 
-    const user = await prisma.user.findUnique({ where: { id: userId } });
-    const customer = await prisma.customer.findFirst({ where: { email: user?.email } });
-    if (!customer) return res.status(404).json({ error: 'Customer not found' });
+    const { baseCustomer, customer } = await resolveAuthenticatedCustomer(req, prisma, { createIfMissing: false });
+    const owner = baseCustomer || customer;
+    if (!owner) return res.status(404).json({ error: 'Customer not found' });
 
     await (prisma as any).customerAddress.delete({
-      where: { id: Number(id), customerId: customer.id }
+      where: { id: Number(id), customerId: owner.id }
     });
 
     res.json({ success: true });
@@ -21476,8 +21602,9 @@ app.post('/api/vouchers/:id/claim', tenantMiddleware, async (req: Request, res: 
     const userId = Number((req as any).userId);
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
-    const user = await prisma.user.findUnique({ where: { id: userId } });
-    if (!user) return res.status(404).json({ error: 'User not found' });
+    const { customer: resolvedCust, baseCustomer, user } = await resolveAuthenticatedCustomer(req, prisma, { createIfMissing: true });
+    const customer = resolvedCust || baseCustomer;
+    if (!customer) return res.status(404).json({ error: 'Akun pelanggan tidak ditemukan' });
 
     const voucher = await prisma.voucher.findUnique({ where: { id: voucherId } });
     if (!voucher) return res.status(404).json({ error: 'Voucher tidak ditemukan' });
@@ -21501,22 +21628,9 @@ app.post('/api/vouchers/:id/claim', tenantMiddleware, async (req: Request, res: 
     if (voucher.targetAudience === 'EMPLOYEE' || voucher.code.toUpperCase() === 'KARYAWAN') {
       return res.status(400).json({ error: 'Diskon karyawan tidak dapat diklaim sebagai voucher. Penggunaannya hanya melalui scan barcode ID Karyawan di kasir.' });
     }
-    if (voucher.targetAudience !== 'PUBLIC' && user.role !== 'EMPLOYEE' && user.role !== 'SUPERADMIN' && user.role !== 'ADMIN') {
+    const effectiveRole = user?.role || String((req as any).userRole || 'CUSTOMER');
+    if (voucher.targetAudience !== 'PUBLIC' && effectiveRole !== 'EMPLOYEE' && effectiveRole !== 'SUPERADMIN' && effectiveRole !== 'ADMIN') {
       return res.status(403).json({ error: 'Voucher ini tidak tersedia untuk publik.' });
-    }
-
-    let customer = await prisma.customer.findFirst({ where: { email: user.email } });
-
-    // Create customer profile if doesn't exist (Auto-Member)
-    if (!customer) {
-      customer = await prisma.customer.create({
-        data: {
-          companyId: user.companyId,
-          name: user.name,
-          email: user.email,
-          isMember: true
-        }
-      });
     }
 
     // Check if already claimed
@@ -22014,25 +22128,57 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
     // --- SECURITY & SYNC FIX ---
     const userRole = (req as any).userRole;
 
+    let authenticatedCustomerScopedId: number | null = null;
     if (userRole === 'CUSTOMER' && userId) {
-      finalCustomerId = userId;
+      const baseCust = await prisma.customer.findUnique({ where: { id: userId } });
+      if (baseCust) {
+        const scoped = await resolveScopedCustomerForTenant(prisma, {
+          baseCustomer: baseCust,
+          tenantId,
+          createIfMissing: true
+        });
+        if (scoped.customer) {
+          finalCustomerId = scoped.customer.id;
+          authenticatedCustomerScopedId = scoped.customer.id;
+        }
+      } else {
+        finalCustomerId = userId;
+      }
     } else if (!finalCustomerId && userId) {
       const user = await prisma.user.findUnique({ where: { id: userId } });
       if (user) {
-        let linkedCustomer = await prisma.customer.findFirst({ where: { email: user.email } });
+        const empPhone = `EMP-${user.id}`;
+        let linkedCustomer = await prisma.customer.findFirst({
+          where: {
+            OR: [
+              { phone: empPhone },
+              ...(user.email ? [{ email: { equals: user.email, mode: 'insensitive' as const } }] : [])
+            ]
+          },
+          orderBy: [{ points: 'desc' }, { id: 'asc' }]
+        });
         if (!linkedCustomer) {
           linkedCustomer = await prisma.customer.create({
             data: {
               companyId: user.companyId,
               name: user.name,
               email: user.email,
-              phone: '00' + user.id.toString() + Math.floor(Math.random() * 1000).toString(),
+              phone: empPhone,
+              isMember: true,
               isActive: true,
             }
           });
         }
         if (linkedCustomer) {
-          finalCustomerId = linkedCustomer.id;
+          const scoped = await resolveScopedCustomerForTenant(prisma, {
+            baseCustomer: linkedCustomer,
+            tenantId,
+            createIfMissing: true
+          });
+          if (scoped.customer) {
+            finalCustomerId = scoped.customer.id;
+            authenticatedCustomerScopedId = scoped.customer.id;
+          }
         }
       }
     }
@@ -22217,9 +22363,11 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
         }
       }
 
+      const loyaltyCfg = await resolveCompanyLoyaltyConfig(tx, tenantId);
       const remainingAfterVoucher = Math.max(0, Math.round(subtotal - voucherDiscountAmount));
       const requestedPoints = Math.max(0, Math.floor(Number(pointsUsed) || 0));
       let pointsUsedNum = 0;
+      let pointDiscountValue = 0;
       let custBalanceAfterRedeem: number | null = null;
       let custPhoneForSync: string | null = null;
 
@@ -22227,6 +22375,7 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
         const canRedeemPoints =
           Boolean(finalCashierId) ||
           Boolean(empGoSession) ||
+          (authenticatedCustomerScopedId !== null && authenticatedCustomerScopedId === finalCustomerId) ||
           (userRole === 'CUSTOMER' && userId === finalCustomerId);
         if (canRedeemPoints) {
           const custForPoints = await tx.customer.findUnique({
@@ -22234,13 +22383,20 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
             select: { id: true, points: true, phone: true }
           });
           const actualAvailablePoints = Math.max(0, Math.floor(Number(custForPoints?.points) || 0));
-          pointsUsedNum = Math.min(requestedPoints, actualAvailablePoints, remainingAfterVoucher);
+          const redeemCalc = calculateRedeemPoints({
+            requestedPoints,
+            availablePoints: actualAvailablePoints,
+            remainingAmount: remainingAfterVoucher,
+            redeemValue: loyaltyCfg.redeemValue
+          });
+          pointsUsedNum = redeemCalc.pointsUsed;
+          pointDiscountValue = redeemCalc.pointDiscountValue;
           custBalanceAfterRedeem = Math.max(0, actualAvailablePoints - pointsUsedNum);
           custPhoneForSync = custForPoints?.phone || null;
         }
       }
 
-      const totalAmount = Math.max(0, remainingAfterVoucher - pointsUsedNum);
+      const totalAmount = Math.max(0, remainingAfterVoucher - pointDiscountValue);
       const isFullyPaidByPoints = totalAmount === 0 && pointsUsedNum > 0;
       const resolvedStatus = isFullyPaidByPoints ? 'PAID' : (status || 'PAID');
       const resolvedPaymentMethod = isFullyPaidByPoints ? 'POIN' : (paymentMethod || 'Bayar di Kasir');
@@ -22319,38 +22475,22 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
           });
           // Sinkronkan saldo poin terbaru ke profil pelanggan/karyawan yang sama di grup franchise
           if (custPhoneForSync && custBalanceAfterRedeem !== null) {
-            const franchiseIds = await getFranchiseCompanyIds(tenantId, tx);
-            if (franchiseIds.length > 1) {
-              await tx.customer.updateMany({
-                where: {
-                  companyId: { in: franchiseIds },
-                  phone: custPhoneForSync,
-                  id: { not: custId }
-                },
-                data: { points: custBalanceAfterRedeem }
-              });
-            }
+            await syncCustomerPointsAcrossFranchise(tx, tenantId, custId, custPhoneForSync, custBalanceAfterRedeem);
           }
         }
 
-        // 2. Earn Points (e.g., 1 point for every Rp 1,000 spent) - Only if NOT pending
-        const earnedPoints = Math.floor(totalAmount / 1000);
-        if (earnedPoints > 0 && resolvedStatus !== 'PENDING') {
-          await tx.customer.update({
-            where: { id: custId },
-            data: {
-              points: { increment: earnedPoints },
-              totalSpent: { increment: totalAmount }
-            }
+        // 2. Earn Points sesuai setting Loyalty perusahaan/franchise (pointsEarnRatio) - Only if NOT pending
+        if (resolvedStatus !== 'PENDING') {
+          const earnResult = await awardSaleLoyaltyPoints(tx, {
+            tenantId,
+            customerId: custId,
+            saleId,
+            saleAmount: totalAmount,
+            invoiceNumber
           });
-          await tx.pointHistory.create({
-            data: {
-              customerId: custId,
-              amount: earnedPoints,
-              type: 'EARN',
-              description: `Poin dari pesanan ${invoiceNumber}`
-            }
-          });
+          if (earnResult.newBalance !== null) {
+            custBalanceAfterRedeem = earnResult.newBalance;
+          }
         }
       }
 
@@ -22480,7 +22620,7 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
         const cust = await tx.customer.findUnique({ where: { id: finalCustomerId } });
         customerEmail = cust?.email;
       }
-      return { id: saleId, saleId, invoiceNumber, totalAmount, status: resolvedStatus, paymentMethod: resolvedPaymentMethod, pointsUsed: pointsUsedNum, remainingPoints: custBalanceAfterRedeem, customerEmail };
+      return { id: saleId, saleId, invoiceNumber, totalAmount, status: resolvedStatus, paymentMethod: resolvedPaymentMethod, pointsUsed: pointsUsedNum, pointValueUsed: pointDiscountValue, pointsRedeemValue: loyaltyCfg.redeemValue, remainingPoints: custBalanceAfterRedeem, customerEmail };
     }, {
       maxWait: 5000,
       timeout: 30000
@@ -22807,18 +22947,15 @@ app.patch('/api/sales/:id/status', tenantMiddleware, async (req: Request, res: R
         const invoiceNumber = sale.invoiceNumber;
         const finalCustomerId = sale.customerId;
 
-        // --- LOYALTY LOGIC: Earn Points on transition ---
+        // --- LOYALTY LOGIC: Earn Points on transition (mengikuti setting pointsEarnRatio perusahaan/franchise) ---
         if (finalCustomerId) {
-          const earnedPoints = Math.floor(totalAmount / 1000);
-          if (earnedPoints > 0) {
-            await tx.customer.update({
-              where: { id: finalCustomerId },
-              data: { points: { increment: earnedPoints }, totalSpent: { increment: totalAmount } }
-            });
-            await tx.pointHistory.create({
-              data: { customerId: finalCustomerId, amount: earnedPoints, type: 'EARN', description: `Poin dari pesanan ${invoiceNumber}` }
-            });
-          }
+          await awardSaleLoyaltyPoints(tx, {
+            tenantId,
+            customerId: finalCustomerId,
+            saleId: id,
+            saleAmount: Number(totalAmount),
+            invoiceNumber
+          });
         }
       }
 
@@ -22867,14 +23004,22 @@ app.patch('/api/sales/:id/status', tenantMiddleware, async (req: Request, res: R
         }
         await tx.income.deleteMany({ where: { description: { contains: sale.invoiceNumber } } });
 
-        // 2. Revert PointHistory
+        // 2. Revert PointHistory (sinkron ke franchise & aman tidak minus)
         const pointHistories = await tx.pointHistory.findMany({ where: { description: { contains: sale.invoiceNumber } } });
         for (const ph of pointHistories) {
           if (ph.type === 'EARN') {
-            await tx.customer.update({
+            const curCust = await tx.customer.findUnique({
               where: { id: ph.customerId },
-              data: { points: { decrement: ph.amount } }
+              select: { id: true, phone: true, points: true }
             });
+            if (curCust) {
+              const nextPts = Math.max(0, (Number(curCust.points) || 0) - Number(ph.amount || 0));
+              await tx.customer.update({
+                where: { id: curCust.id },
+                data: { points: nextPts }
+              });
+              await syncCustomerPointsAcrossFranchise(tx, tenantId, curCust.id, curCust.phone, nextPts);
+            }
           } else if (ph.type === 'REDEEM') {
             const refundedCust = await tx.customer.update({
               where: { id: ph.customerId },
@@ -22882,13 +23027,7 @@ app.patch('/api/sales/:id/status', tenantMiddleware, async (req: Request, res: R
               select: { id: true, phone: true, points: true }
             });
             if (refundedCust?.phone) {
-              const franchiseIds = await getFranchiseCompanyIds(tenantId, tx);
-              if (franchiseIds.length > 1) {
-                await tx.customer.updateMany({
-                  where: { companyId: { in: franchiseIds }, phone: refundedCust.phone, id: { not: refundedCust.id } },
-                  data: { points: refundedCust.points }
-                });
-              }
+              await syncCustomerPointsAcrossFranchise(tx, tenantId, refundedCust.id, refundedCust.phone, Number(refundedCust.points) || 0);
             }
           }
         }
@@ -26833,7 +26972,7 @@ app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Respon
           }
         });
 
-        // 1.5 Process Points and Vouchers
+        // 1.5 Process Points and Vouchers (tercatat ke PointHistory agar sinkron tampil di Aivola GO)
         if (finalCustomerId && (Number(pointsUsed) > 0 || finalPointsEarned > 0)) {
           const pointsDiff = finalPointsEarned - Number(pointsUsed);
           const updatedCust = await tx.customer.update({
@@ -26845,21 +26984,30 @@ app.post('/api/pos/checkout', tenantMiddleware, async (req: Request, res: Respon
             }
           });
 
+          if (Number(pointsUsed) > 0) {
+            await tx.pointHistory.create({
+              data: {
+                customerId: finalCustomerId,
+                amount: Number(pointsUsed),
+                type: 'REDEEM',
+                description: `Tukar poin di kasir (${sale.invoiceNumber})`
+              }
+            });
+          }
+          if (finalPointsEarned > 0) {
+            await tx.pointHistory.create({
+              data: {
+                customerId: finalCustomerId,
+                amount: finalPointsEarned,
+                type: 'EARN',
+                description: `Poin dari transaksi kasir (${sale.invoiceNumber})`
+              }
+            });
+          }
+
           // Also sync points and member status to sister customer records under the same franchise
           if (updatedCust.phone) {
-            const companyIds = await getFranchiseCompanyIds(tenantId, tx);
-            if (companyIds.length > 1) {
-              await tx.customer.updateMany({
-                where: {
-                  companyId: { in: companyIds.filter((cid: number) => cid !== tenantId) },
-                  phone: updatedCust.phone
-                },
-                data: {
-                  points: updatedCust.points,
-                  isMember: true
-                }
-              });
-            }
+            await syncCustomerPointsAcrossFranchise(tx, tenantId, updatedCust.id, updatedCust.phone, Number(updatedCust.points) || 0);
           }
         }
 

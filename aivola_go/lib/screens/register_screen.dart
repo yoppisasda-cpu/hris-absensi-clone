@@ -51,8 +51,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
         password: _passwordController.text,
       );
       if (result['success'] == true) {
-        _showSnack('Pendaftaran berhasil! Selamat datang di Aivola!', isError: false);
-        await Future.delayed(const Duration(milliseconds: 800));
+        final claimed = result['data']?['claimedExistingMember'] == true;
+        final pts = (result['data']?['customer']?['points'] as num?)?.toInt() ?? 0;
+        final msg = claimed
+            ? (pts > 0
+                ? 'Akun member POS aktif! Saldo $pts poin Anda sudah tersinkron.'
+                : 'Akun member POS Anda berhasil diaktifkan!')
+            : 'Pendaftaran berhasil! Selamat datang di Aivola!';
+        _showSnack(msg, isError: false);
+        await Future.delayed(const Duration(milliseconds: 900));
         if (mounted) {
           Navigator.pop(context);
         }

@@ -1,5 +1,6 @@
 import { Express, Request, Response, RequestHandler } from 'express';
 import jwt from 'jsonwebtoken';
+import { resolveCompanyLoyaltyConfig } from './loyaltyPoints';
 
 export const EMPLOYEE_LAUNCH_TTL_SECONDS = 15 * 60; // 15 menit (token sekali pakai di URL)
 export const EMPLOYEE_SESSION_TTL_SECONDS = 2 * 60 * 60; // 2 jam (sesi aktif di Aivola GO)
@@ -302,6 +303,7 @@ export function registerEmployeeGoRoutes(
       );
 
       const expiresAt = new Date(Date.now() + EMPLOYEE_SESSION_TTL_SECONDS * 1000).toISOString();
+      const loyaltyCfg = await resolveCompanyLoyaltyConfig(prisma, targetCompanyId);
 
       res.json({
         success: true,
@@ -313,6 +315,8 @@ export function registerEmployeeGoRoutes(
         franchiseCompanyIds,
         customerId: customer.id,
         customerPoints: Math.max(0, Math.floor(Number(customer.points) || 0)),
+        pointsEarnRatio: loyaltyCfg.earnRatio,
+        pointsRedeemValue: loyaltyCfg.redeemValue,
         employeeVouchers,
       });
     } catch (error: any) {
@@ -347,13 +351,53 @@ export function registerEmployeeGoRoutes(
         session.franchiseCompanyIds
       );
 
+      const loyaltyCfg = await resolveCompanyLoyaltyConfig(prisma, targetCompanyId);
+
       res.json({
         customerId: customer.id,
         points: Math.max(0, Math.floor(Number(customer.points) || 0)),
+        pointsEarnRatio: loyaltyCfg.earnRatio,
+        pointsRedeemValue: loyaltyCfg.redeemValue,
       });
     } catch (error: any) {
       console.error('[EmployeeGo] fetch points error:', error.message);
       res.status(500).json({ error: 'Gagal mengambil saldo poin karyawan' });
+    }
+  });
+
+  // 4. Riwayat poin karyawan (gabungan transaksi POS Kasir + Aivola GO lintas cabang dalam 1 franchise)
+  app.get('/api/public/aivola-go/employee-points/history', async (req: Request, res: Response) => {
+    try {
+      const rawSession = req.headers['x-employee-session'] as string;
+      const merchantIdParam = req.query.merchantId ? Number(req.query.merchantId) : undefined;
+      const session = await verifyActiveEmployeeGoSession(
+        prisma,
+        rawSession,
+        merchantIdParam && !isNaN(merchantIdParam) ? merchantIdParam : undefined
+      );
+      if (!session) {
+        return res.status(401).json({ error: 'Sesi karyawan tidak aktif' });
+      }
+      const employeePhone = `EMP-${session.userId}`;
+      const sisterCustomers = await prisma.customer.findMany({
+        where: {
+          companyId: { in: session.franchiseCompanyIds },
+          phone: employeePhone,
+        },
+        select: { id: true },
+      });
+      const customerIds = sisterCustomers.map((c: any) => c.id);
+      if (customerIds.length === 0) {
+        return res.json([]);
+      }
+      const history = await prisma.pointHistory.findMany({
+        where: { customerId: { in: customerIds } },
+        orderBy: { createdAt: 'desc' },
+      });
+      res.json(history);
+    } catch (error: any) {
+      console.error('[EmployeeGo] fetch points history error:', error.message);
+      res.status(500).json({ error: 'Gagal mengambil riwayat poin karyawan' });
     }
   });
 }
