@@ -2715,13 +2715,14 @@ class _POSScreenState extends State<POSScreen> {
         if (index != -1) {
           socketService.newOrders[index]['status'] = newStatus;
           socketService.notifyListeners(); // Trigger UI update
-          // Auto-cetak tiket Dapur & Bar saat kasir klik TERIMA (sesuai setting printer)
+          // Auto-cetak tiket Dapur, Bar & Label Cup saat kasir klik TERIMA (sesuai setting printer)
           if (newStatus == 'PROCESSING') {
             _printMobileOrderTickets(
               Map<String, dynamic>.from(socketService.newOrders[index]),
               printKasir: false,
               printKitchen: true,
               printBar: true,
+              printLabel: true,
               respectAutoPrintSettings: true,
               silentIfNoPrinter: true,
             );
@@ -2796,6 +2797,7 @@ class _POSScreenState extends State<POSScreen> {
           printKasir: true,
           printKitchen: !alreadySentToKitchen,
           printBar: !alreadySentToKitchen,
+          printLabel: !alreadySentToKitchen,
           respectAutoPrintSettings: true,
           paymentMethodOverride: normMethod,
           paidAmountOverride: paidAmount,
@@ -2855,6 +2857,7 @@ class _POSScreenState extends State<POSScreen> {
     bool printKasir = true,
     bool printKitchen = true,
     bool printBar = true,
+    bool printLabel = false,
     bool respectAutoPrintSettings = false,
     bool silentIfNoPrinter = false,
     String? paymentMethodOverride,
@@ -2866,6 +2869,7 @@ class _POSScreenState extends State<POSScreen> {
       final doKasir = printKasir && (!respectAutoPrintSettings || (settings['receipt'] ?? true));
       final doKitchen = printKitchen && (!respectAutoPrintSettings || (settings['kitchen'] ?? false));
       final doBar = printBar && (!respectAutoPrintSettings || (settings['bar'] ?? false));
+      final doLabel = printLabel && (!respectAutoPrintSettings || (settings['label'] ?? false));
 
       final payload = _buildMobileOrderPrintPayload(
         order,
@@ -2886,6 +2890,10 @@ class _POSScreenState extends State<POSScreen> {
       if (doBar) {
         final ok = await _printerService.printBarReceipt(payload);
         if (ok) printed.add('Bar');
+      }
+      if (doLabel) {
+        final ok = await _printerService.printStickerLabels(payload);
+        if (ok) printed.add('Label Cup');
       }
 
       if (!mounted) return;
@@ -2932,11 +2940,11 @@ class _POSScreenState extends State<POSScreen> {
               const SizedBox(height: 12),
               ListTile(
                 leading: Icon(Icons.print_rounded, color: Colors.blue[800]),
-                title: const Text('Cetak Semua (Kasir + Dapur + Bar)', style: TextStyle(fontWeight: FontWeight.w600)),
-                subtitle: const Text('Cetak struk pelanggan sekaligus tiket produksi'),
+                title: const Text('Cetak Semua (Kasir + Dapur + Bar + Label)', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: const Text('Cetak struk pelanggan sekaligus tiket produksi & stiker cup'),
                 onTap: () {
                   Navigator.pop(sheetCtx);
-                  _printMobileOrderTickets(order, printKasir: true, printKitchen: true, printBar: true);
+                  _printMobileOrderTickets(order, printKasir: true, printKitchen: true, printBar: true, printLabel: true);
                 },
               ),
               ListTile(
@@ -2953,6 +2961,14 @@ class _POSScreenState extends State<POSScreen> {
                 onTap: () {
                   Navigator.pop(sheetCtx);
                   _printMobileOrderTickets(order, printKasir: false, printKitchen: true, printBar: true);
+                },
+              ),
+              ListTile(
+                leading: Icon(Icons.label_outline_rounded, color: Colors.purple[700]),
+                title: const Text('Stiker Label Cup Saja', style: TextStyle(fontWeight: FontWeight.w600)),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _printMobileOrderTickets(order, printKasir: false, printKitchen: false, printBar: false, printLabel: true);
                 },
               ),
             ],

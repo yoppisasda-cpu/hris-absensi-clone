@@ -755,6 +755,23 @@ class PrinterService {
   }
 
 
+  // Ringkas nomor invoice agar hemat ruang di stiker cup (contoh: POS-1797305845163-976 -> #976, SLS/2026/12/ID1-ZNW4 -> #ZNW4)
+  static String _shortStickerInvoice(String rawInvoice) {
+    final trimmed = rawInvoice.trim();
+    if (trimmed.isEmpty || trimmed == '-') return '-';
+    final lastDash = trimmed.lastIndexOf('-');
+    if (lastDash != -1 && lastDash < trimmed.length - 1) {
+      final suffix = trimmed.substring(lastDash + 1).trim();
+      if (suffix.isNotEmpty && suffix.length <= 8) {
+        return '#$suffix';
+      }
+    }
+    if (trimmed.length > 10) {
+      return '#${trimmed.substring(trimmed.length - 6)}';
+    }
+    return trimmed.startsWith('#') ? trimmed : '#$trimmed';
+  }
+
   Future<bool> printStickerLabels(Map<String, dynamic> saleData) async {
     final prefs = await SharedPreferences.getInstance();
     final type = prefs.getString(_prefLabelPrinterType) ?? 'bluetooth';
@@ -762,71 +779,97 @@ class PrinterService {
 
     if (address == null || address.trim().isEmpty) return false;
 
+    final List items = saleData['items'] ?? [];
+    if (items.isEmpty) return false;
+
     List<int> bytes = [];
     final profile = await CapabilityProfile.load();
     final generator = Generator(PaperSize.mm58, profile);
 
-    final List items = saleData['items'] ?? [];
+    // Reset state printer agar alignment & spasi selalu konsisten
+    bytes += generator.reset();
+
     final String invoice = (saleData['invoiceNumber'] ?? '-').toString();
-    final String customerName = saleData['customerName']?.toString().trim() ?? '';
+    final String shortInv = _shortStickerInvoice(invoice);
+    final String rawCustomerName = saleData['customerName']?.toString().trim() ?? '';
+    final String customerName = rawCustomerName.toLowerCase() == 'guest' ? '' : rawCustomerName;
     final String time = DateFormat('HH:mm').format(DateTime.now());
     final String stickerOrderType = (saleData['deliveryMethod'] ?? (saleData['saleType'] == 'TAKE_AWAY' ? 'TAKE AWAY' : (saleData['saleType'] == 'DINE_IN' ? 'DINE IN' : (saleData['saleType'] ?? '')))).toString().trim().toUpperCase();
 
+    int totalCups = 0;
     for (var item in items) {
-      final int qty = (item['quantity'] ?? 1).toInt();
-      final String itemName = (item['name'] ?? '').toString();
+      if ((item['name'] ?? '').toString().trim().isEmpty) continue;
+      final int q = _parseNum(item['quantity'] ?? item['qty'] ?? 1).round();
+      totalCups += q > 0 ? q : 1;
+    }
+    int cupIndex = 0;
+
+    for (var item in items) {
+      final int parsedQty = _parseNum(item['quantity'] ?? item['qty'] ?? 1).round();
+      final int qty = parsedQty > 0 ? parsedQty : 1;
+      final String itemName = (item['name'] ?? '').toString().trim();
+      if (itemName.isEmpty) continue;
       final List<String> modifierLabels = _extractModifierLabels(item['modifiers']);
       final String itemNote = _extractItemNote(item);
 
       for (int i = 1; i <= qty; i++) {
-        // 1. Order / Invoice & Tipe Penjualan (FontB ringkas)
-        final String orderHeader = stickerOrderType.isNotEmpty ? 'Order: $invoice [$stickerOrderType]' : 'Order: $invoice';
+        cupIndex++;
+        // Rapatkan line spacing untuk Font B (17 dot) -> 22 dot (hemat margin vertikal)
+        bytes += [27, 51, 22]; // ESC 3 22
+
+        // 1. Header ringkas 1 baris: #976 | DINE IN | 10:37 (1/3)
+        final List<String> headerParts = [shortInv];
+        if (stickerOrderType.isNotEmpty) headerParts.add(stickerOrderType);
+        headerParts.add('$time ($cupIndex/$totalCups)');
         bytes += generator.text(
-          orderHeader,
+          headerParts.join(' | '),
           styles: const PosStyles(align: PosAlign.center, bold: true, fontType: PosFontType.fontB),
         );
 
-        // 2. Nama Pelanggan (jika ada)
+        // 2. Nama Pelanggan (jika ada & bukan Guest)
         if (customerName.isNotEmpty) {
           bytes += generator.text(
-            'Nama: $customerName',
+            customerName,
             styles: const PosStyles(align: PosAlign.center, bold: true, fontType: PosFontType.fontB),
           );
         }
 
-        // 3. Nama Produk: Dibuat ukuran standar (size1) dan bold untuk memangkas tinggi stiker 50%
+        // 3. Nama Produk: Tegas & mudah dibaca barista (height size2, width size1 agar tidak boros lebar)
+        bytes += [27, 50]; // ESC 2 (spasi standar aman untuk font tinggi 2x)
         bytes += generator.text(
-          itemName,
-          styles: const PosStyles(align: PosAlign.center, bold: true),
+          itemName.toUpperCase(),
+          styles: const PosStyles(
+            align: PosAlign.center,
+            bold: true,
+            height: PosTextSize.size2,
+            width: PosTextSize.size1,
+          ),
         );
 
-        // 4. Modifiers / Detail Item & Catatan
-        for (final label in modifierLabels) {
-          bytes += generator.text(
-            '- $label',
-            styles: const PosStyles(align: PosAlign.center, fontType: PosFontType.fontB),
-          );
-        }
-        if (itemNote.isNotEmpty) {
-          bytes += generator.text(
-            'Ket: $itemNote',
-            styles: const PosStyles(align: PosAlign.center, bold: true, fontType: PosFontType.fontB),
-          );
+        // 4. Modifiers digabung ringkas dalam 1 baris (dipisah koma) agar tidak boros tinggi stiker
+        if (modifierLabels.isNotEmpty || itemNote.isNotEmpty) {
+          bytes += [27, 51, 22]; // ESC 3 22
+          if (modifierLabels.isNotEmpty) {
+            bytes += generator.text(
+              modifierLabels.join(', '),
+              styles: const PosStyles(align: PosAlign.center, fontType: PosFontType.fontB),
+            );
+          }
+          if (itemNote.isNotEmpty) {
+            bytes += generator.text(
+              'Ket: $itemNote',
+              styles: const PosStyles(align: PosAlign.center, bold: true, fontType: PosFontType.fontB),
+            );
+          }
+          bytes += [27, 50]; // ESC 2 (kembalikan spasi default)
         }
 
-        // 5. Nomor item & waktu ringkas
-        bytes += generator.text(
-          '[$i/$qty]  $time',
-          styles: const PosStyles(align: PosAlign.center, fontType: PosFontType.fontB),
-        );
-
-        // 6. Feed 1 baris minimal (hindari generator.cut() yang otomatis menambahkan 5 baris kosong)
-        bytes += generator.feed(1);
-        // Perintah potong opsional jika printer mendukung (tanpa buang margin atas)
-        bytes += [29, 86, 66, 0];
+        // 5. Langsung potong tanpa feed(1) ekstra (hemat ~4-5mm space bawah)
+        bytes += [29, 86, 66, 0]; // GS V 66 0 (feed minimal ke cutter + partial cut)
       }
     }
 
+    if (cupIndex == 0) return false;
     return await _sendBytesToTarget(address, type, bytes);
   }
 
