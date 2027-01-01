@@ -42,6 +42,7 @@ class _CartScreenState extends State<CartScreen> {
   String _orderType = "Pesanan Langsung";
   List<Voucher> _claimedVouchers = [];
   bool _loadingVouchers = false;
+  bool _userClearedVoucher = false;
   final TextEditingController _notesController = TextEditingController();
 
   @override
@@ -67,6 +68,8 @@ class _CartScreenState extends State<CartScreen> {
       if (merchantId != null) {
         branding.fetchLatestMerchantInfo(merchantId);
         branding.fetchBankAccounts(merchantId);
+        branding.fetchVouchers();
+        cart.refreshPoints(merchantId: merchantId);
       }
       // Sesuaikan default delivery method
       if (!branding.allowDineIn && _deliveryMethod == 'Dine-in') {
@@ -105,6 +108,39 @@ class _CartScreenState extends State<CartScreen> {
         (!brandingProvider.allowOnlineOrder && brandingProvider.allowPreOrder) ||
         _orderType == "Pre-Order";
     final bool isOnlineGateway = brandingProvider.xenditEnabled;
+
+    // Jika voucher karyawan terpilih namun merchant saat ini bukan grup franchise karyawan, lepas otomatis
+    if (cartProvider.selectedVoucher != null &&
+        cartProvider.selectedVoucher!.isEmployeeVoucher &&
+        !brandingProvider.hasEmployeeSession) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && cartProvider.selectedVoucher?.isEmployeeVoucher == true) {
+          cartProvider.selectVoucher(null);
+        }
+      });
+    }
+
+    // Auto-aktifkan voucher diskon karyawan yang memenuhi syarat jika belum memilih voucher
+    if (!_userClearedVoucher &&
+        cartProvider.selectedVoucher == null &&
+        brandingProvider.hasEmployeeSession &&
+        brandingProvider.vouchers.isNotEmpty) {
+      Voucher? autoEmpVoucher;
+      for (final v in brandingProvider.vouchers) {
+        if (v.isEmployeeVoucher && cartProvider.subtotal >= v.minPurchase) {
+          autoEmpVoucher = v;
+          break;
+        }
+      }
+      if (autoEmpVoucher != null) {
+        final chosen = autoEmpVoucher;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_userClearedVoucher && cartProvider.selectedVoucher == null) {
+            cartProvider.selectVoucher(chosen);
+          }
+        });
+      }
+    }
 
     // Safety check: if the currently selected delivery method is no longer allowed,
     // automatically switch to the next available one. This happens when the API
@@ -219,8 +255,10 @@ class _CartScreenState extends State<CartScreen> {
                           const SizedBox(height: 15),
                           _buildNotesField(primaryColor),
                           const SizedBox(height: 24),
-                          _buildPointsRedemption(cartProvider, primaryColor),
-                          const SizedBox(height: 24),
+                          if (cartProvider.availablePoints > 0) ...[
+                            _buildPointsRedemption(cartProvider, primaryColor),
+                            const SizedBox(height: 24),
+                          ],
                           _buildVoucherSelector(cartProvider, brandingProvider, primaryColor),
                           const SizedBox(height: 24),
                           _buildSectionTitle("Metode Pembayaran"),
@@ -596,39 +634,73 @@ class _CartScreenState extends State<CartScreen> {
   }
 
   Widget _buildPointsRedemption(CartProvider cartProvider, Color primaryColor) {
+    if (cartProvider.availablePoints <= 0) {
+      return const SizedBox.shrink();
+    }
+    final remainingAfterVoucher = (cartProvider.subtotal - cartProvider.discountAmount).round();
+    final int previewPoints = remainingAfterVoucher <= 0
+        ? 0
+        : (cartProvider.availablePoints > remainingAfterVoucher
+            ? remainingAfterVoucher
+            : cartProvider.availablePoints);
+    final formattedSaldo = NumberFormat.decimalPattern('id').format(cartProvider.availablePoints);
+    final formattedUse = NumberFormat.decimalPattern('id').format(
+      cartProvider.isUsingPoints ? cartProvider.effectivePointsToUse : previewPoints,
+    );
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildSectionTitle("Loyalty Points"),
+        _buildSectionTitle("Bayar Pakai Poin"),
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: cartProvider.isUsingPoints ? const Color(0xFFECFDF5) : Colors.white,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: const Color(0xFFE2E8F0)),
+            border: Border.all(
+              color: cartProvider.isUsingPoints ? const Color(0xFF10B981) : const Color(0xFFE2E8F0),
+            ),
           ),
           child: Row(
             children: [
               Container(
                 padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(color: primaryColor.withOpacity(0.1), shape: BoxShape.circle),
-                child: Icon(Icons.stars_rounded, color: primaryColor, size: 20),
+                decoration: BoxDecoration(
+                  color: (cartProvider.isUsingPoints ? const Color(0xFF059669) : primaryColor).withOpacity(0.12),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  Icons.stars_rounded,
+                  color: cartProvider.isUsingPoints ? const Color(0xFF059669) : primaryColor,
+                  size: 20,
+                ),
               ),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text("Gunakan ${cartProvider.availablePoints} Poin", style: const TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold)),
-                    Text("Hemat ${CurrencyFormat.convertToIdr(cartProvider.availablePoints, 0)}", style: const TextStyle(color: Color(0xFF64748B), fontSize: 12)),
+                    Text(
+                      "Saldo $formattedSaldo Poin",
+                      style: const TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold),
+                    ),
+                    Text(
+                      cartProvider.isUsingPoints
+                          ? "Terpakai $formattedUse Poin • Hemat ${CurrencyFormat.convertToIdr(cartProvider.pointsDiscount, 0)}"
+                          : "Bisa pakai $formattedUse Poin (Hemat ${CurrencyFormat.convertToIdr(previewPoints, 0)})",
+                      style: TextStyle(
+                        color: cartProvider.isUsingPoints ? const Color(0xFF047857) : const Color(0xFF64748B),
+                        fontSize: 12,
+                      ),
+                    ),
                   ],
                 ),
               ),
               Switch(
                 value: cartProvider.isUsingPoints,
-                onChanged: (val) => cartProvider.toggleUsingPoints(val),
-                activeColor: primaryColor,
-                activeTrackColor: primaryColor.withOpacity(0.25),
+                onChanged: previewPoints > 0 ? (val) => cartProvider.toggleUsingPoints(val) : null,
+                activeColor: const Color(0xFF059669),
+                activeTrackColor: const Color(0xFF10B981).withOpacity(0.28),
               ),
             ],
           ),
@@ -638,6 +710,8 @@ class _CartScreenState extends State<CartScreen> {
   }
 
   Widget _buildVoucherSelector(CartProvider cartProvider, BrandingProvider brandingProvider, Color primaryColor) {
+    final selected = cartProvider.selectedVoucher;
+    final bool isEmpSelected = selected != null && selected.isEmployeeVoucher;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -647,21 +721,44 @@ class _CartScreenState extends State<CartScreen> {
           child: Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: isEmpSelected ? const Color(0xFFECFDF5) : Colors.white,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: cartProvider.selectedVoucher != null ? const Color(0xFFF97316) : const Color(0xFFE2E8F0)),
+              border: Border.all(
+                color: selected != null
+                    ? (isEmpSelected ? const Color(0xFF10B981) : const Color(0xFFF97316))
+                    : const Color(0xFFE2E8F0),
+              ),
             ),
             child: Row(
               children: [
-                const Icon(Icons.confirmation_number_outlined, color: Color(0xFFF97316)),
+                Icon(
+                  isEmpSelected ? Icons.verified_user_rounded : Icons.confirmation_number_outlined,
+                  color: isEmpSelected ? const Color(0xFF059669) : const Color(0xFFF97316),
+                ),
                 const SizedBox(width: 14),
                 Expanded(
-                  child: Text(
-                    cartProvider.selectedVoucher != null ? "Voucher: ${cartProvider.selectedVoucher!.code}" : "Pilih atau masukkan voucher",
-                    style: TextStyle(
-                      color: cartProvider.selectedVoucher != null ? const Color(0xFF0F172A) : const Color(0xFF64748B),
-                      fontWeight: cartProvider.selectedVoucher != null ? FontWeight.bold : FontWeight.normal,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        selected != null
+                            ? (isEmpSelected ? "Diskon Karyawan: ${selected.code}" : "Voucher: ${selected.code}")
+                            : "Pilih atau masukkan voucher",
+                        style: TextStyle(
+                          color: selected != null
+                              ? (isEmpSelected ? const Color(0xFF065F46) : const Color(0xFF0F172A))
+                              : const Color(0xFF64748B),
+                          fontWeight: selected != null ? FontWeight.bold : FontWeight.normal,
+                        ),
+                      ),
+                      if (isEmpSelected)
+                        Text(
+                          selected.discountType == 'PERCENTAGE'
+                              ? "Potongan ${selected.discountValue.toStringAsFixed(selected.discountValue % 1 == 0 ? 0 : 1)}% otomatis aktif"
+                              : "Potongan ${CurrencyFormat.convertToIdr(selected.discountValue, 0)} otomatis aktif",
+                          style: const TextStyle(color: Color(0xFF047857), fontSize: 11.5),
+                        ),
+                    ],
                   ),
                 ),
                 const Icon(Icons.arrow_forward_ios_rounded, color: Color(0xFF94A3B8), size: 16),
@@ -697,19 +794,47 @@ class _CartScreenState extends State<CartScreen> {
                     final v = brandingProvider.vouchers[index];
                     bool isEligible = cartProvider.subtotal >= v.minPurchase;
                     bool isSelected = cartProvider.selectedVoucher?.id == v.id;
+                    final discountLabel = v.discountType == 'PERCENTAGE'
+                        ? "Diskon ${v.discountValue.toStringAsFixed(v.discountValue % 1 == 0 ? 0 : 1)}%"
+                        : "Potongan ${CurrencyFormat.convertToIdr(v.discountValue, 0)}";
                     
                     return ListTile(
                       contentPadding: EdgeInsets.zero,
-                      leading: Icon(Icons.stars_rounded, color: isEligible ? const Color(0xFFF97316) : const Color(0xFFCBD5E1)),
-                      title: Text(v.code, style: TextStyle(color: isEligible ? const Color(0xFF0F172A) : const Color(0xFF94A3B8), fontWeight: FontWeight.bold)),
+                      leading: Icon(
+                        v.isEmployeeVoucher ? Icons.verified_user_rounded : Icons.stars_rounded,
+                        color: isEligible
+                            ? (v.isEmployeeVoucher ? const Color(0xFF059669) : const Color(0xFFF97316))
+                            : const Color(0xFFCBD5E1),
+                      ),
+                      title: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 6,
+                        children: [
+                          Text(v.code, style: TextStyle(color: isEligible ? const Color(0xFF0F172A) : const Color(0xFF94A3B8), fontWeight: FontWeight.bold)),
+                          if (v.isEmployeeVoucher)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFECFDF5),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: const Color(0xFFA7F3D0)),
+                              ),
+                              child: const Text(
+                                "Khusus Karyawan",
+                                style: TextStyle(color: Color(0xFF059669), fontSize: 10, fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                        ],
+                      ),
                       subtitle: Text(
-                        "Min. belanja ${CurrencyFormat.convertToIdr(v.minPurchase, 0)}",
+                        "$discountLabel • Min. belanja ${CurrencyFormat.convertToIdr(v.minPurchase, 0)}",
                         style: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
                       ),
                       trailing: isSelected 
                         ? const Icon(Icons.check_circle, color: Color(0xFF10B981))
                         : (isEligible ? Text("PAKAI", style: TextStyle(color: brandingProvider.primaryColor, fontWeight: FontWeight.bold)) : null),
                       onTap: isEligible ? () {
+                        setState(() => _userClearedVoucher = false);
                         cartProvider.selectVoucher(v);
                         Navigator.pop(context);
                       } : null,
@@ -721,6 +846,7 @@ class _CartScreenState extends State<CartScreen> {
               const SizedBox(height: 10),
               TextButton(
                 onPressed: () {
+                  setState(() => _userClearedVoucher = true);
                   cartProvider.selectVoucher(null);
                   Navigator.pop(context);
                 },
@@ -734,7 +860,8 @@ class _CartScreenState extends State<CartScreen> {
   }
 
   Widget _buildSummaryPanel(CartProvider cartProvider, BrandingProvider brandingProvider, Color primaryColor) {
-    final bool isOnlineGatewayMethod = _paymentMethod.contains('Online Payment') || _paymentMethod == 'QRIS';
+    final bool isPaidFullByPoints = cartProvider.isFullyPaidByPoints;
+    final bool isOnlineGatewayMethod = !isPaidFullByPoints && (_paymentMethod.contains('Online Payment') || _paymentMethod == 'QRIS');
     final double platformFee = brandingProvider.calculatePlatformFee(
       cartProvider.totalAmount,
       isOnlinePayment: isOnlineGatewayMethod,
@@ -754,8 +881,8 @@ class _CartScreenState extends State<CartScreen> {
           _buildSummaryRow("Subtotal", CurrencyFormat.convertToIdr(cartProvider.subtotal, 0), const Color(0xFF334155)),
           if (cartProvider.discountAmount > 0)
             _buildSummaryRow("Diskon Promo", "- ${CurrencyFormat.convertToIdr(cartProvider.discountAmount, 0)}", const Color(0xFFEA580C)),
-          if (cartProvider.isUsingPoints)
-            _buildSummaryRow("Diskon Poin", "- ${CurrencyFormat.convertToIdr(cartProvider.pointsDiscount, 0)}", primaryColor),
+          if (cartProvider.isUsingPoints && cartProvider.pointsDiscount > 0)
+            _buildSummaryRow("Potongan Poin (${NumberFormat.decimalPattern('id').format(cartProvider.effectivePointsToUse)} Poin)", "- ${CurrencyFormat.convertToIdr(cartProvider.pointsDiscount, 0)}", const Color(0xFF059669)),
           _buildSummaryRow(
             "Biaya Layanan Aplikasi",
             platformFee > 0 ? CurrencyFormat.convertToIdr(platformFee, 0) : "Rp0",
@@ -766,7 +893,7 @@ class _CartScreenState extends State<CartScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Text("Total Bayar", style: TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold, fontSize: 17)),
-              Text(CurrencyFormat.convertToIdr(grandTotalWithFee, 0), style: GoogleFonts.outfit(color: primaryColor, fontWeight: FontWeight.w800, fontSize: 23)),
+              Text(CurrencyFormat.convertToIdr(grandTotalWithFee, 0), style: GoogleFonts.outfit(color: isPaidFullByPoints ? const Color(0xFF059669) : primaryColor, fontWeight: FontWeight.w800, fontSize: 23)),
             ],
           ),
           const SizedBox(height: 18),
@@ -776,11 +903,18 @@ class _CartScreenState extends State<CartScreen> {
             child: ElevatedButton(
               onPressed: brandingProvider.isStoreOpen ? () => _handleCheckout(cartProvider, brandingProvider, primaryColor) : null,
               style: ElevatedButton.styleFrom(
-                backgroundColor: brandingProvider.isStoreOpen ? primaryColor : const Color(0xFFCBD5E1),
+                backgroundColor: brandingProvider.isStoreOpen
+                    ? (isPaidFullByPoints ? const Color(0xFF059669) : primaryColor)
+                    : const Color(0xFFCBD5E1),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                 elevation: 0,
               ),
-              child: Text(brandingProvider.isStoreOpen ? "BAYAR SEKARANG" : "TOKO SEDANG TUTUP", style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
+              child: Text(
+                !brandingProvider.isStoreOpen
+                    ? "TOKO SEDANG TUTUP"
+                    : (isPaidFullByPoints ? "BAYAR DENGAN POIN (Rp0)" : "BAYAR SEKARANG"),
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
+              ),
             ),
           )
         ],
@@ -803,7 +937,9 @@ class _CartScreenState extends State<CartScreen> {
 
   Future<void> _handleCheckout(CartProvider cartProvider, BrandingProvider brandingProvider, Color primaryColor) async {
     final prefs = await SharedPreferences.getInstance();
-    final customerId = prefs.getInt('customerId');
+    final empSession = await ApiService.getValidEmployeeSession(forMerchantId: brandingProvider.selectedMerchantId);
+    final int? empCustomerId = (empSession?['customerId'] as num?)?.toInt();
+    final customerId = empCustomerId ?? prefs.getInt('customerId');
     String guestName = "";
 
     if (customerId == null) {
@@ -877,6 +1013,8 @@ class _CartScreenState extends State<CartScreen> {
     }
 
     final apiCall = ApiService.createOrder;
+    final int pointsToSend = cartProvider.isUsingPoints ? cartProvider.effectivePointsToUse : 0;
+    final String effectivePaymentMethod = cartProvider.isFullyPaidByPoints ? "POIN" : _paymentMethod;
 
     final response = await apiCall(
       items: items,
@@ -885,9 +1023,9 @@ class _CartScreenState extends State<CartScreen> {
       branchId: branchProvider.selectedBranch?.id,
       voucherId: cartProvider.selectedVoucher?.id, 
       deliveryMethod: _deliveryMethod,
-      paymentMethod: _paymentMethod,
+      paymentMethod: effectivePaymentMethod,
       notes: finalNotes.isNotEmpty ? finalNotes : null,
-      pointsUsed: cartProvider.isUsingPoints ? cartProvider.availablePoints : 0,
+      pointsUsed: pointsToSend,
       saleType: finalOrderType == "Pre-Order" ? "PRE_ORDER" : "ONLINE",
     );
 
@@ -897,6 +1035,18 @@ class _CartScreenState extends State<CartScreen> {
       final invoiceUrl = response['invoiceUrl']?.toString();
       final invoiceNumber = response['invoiceNumber']?.toString();
       final appliedFee = (response['platformFee'] as num?)?.toDouble() ?? 0.0;
+      final serverStatus = (response['status'] ?? 'PENDING').toString();
+      final serverPaymentMethod = (response['paymentMethod'] ?? effectivePaymentMethod).toString();
+      final actualPointsUsed = (response['pointsUsed'] as num?)?.toInt() ?? pointsToSend;
+      final remainingPoints = (response['remainingPoints'] as num?)?.toInt();
+
+      if (actualPointsUsed > 0 || remainingPoints != null) {
+        await cartProvider.applyRemainingPoints(
+          remainingPoints,
+          usedFallback: actualPointsUsed,
+          merchantId: brandingProvider.selectedMerchantId,
+        );
+      }
 
       // Simpan riwayat pesanan di perangkat (berguna untuk Tamu QR Meja tanpa login)
       if (invoiceNumber != null && invoiceNumber.isNotEmpty) {
@@ -918,10 +1068,10 @@ class _CartScreenState extends State<CartScreen> {
             date: DateTime.now(),
             totalAmount: cartProvider.totalAmount,
             platformFee: appliedFee,
-            status: 'PENDING',
+            status: serverStatus,
             branchName: branchProvider.selectedBranch?.name,
             saleType: finalOrderType == "Pre-Order" ? "PRE_ORDER" : "ONLINE",
-            paymentMethod: _paymentMethod,
+            paymentMethod: serverPaymentMethod,
             invoiceUrl: (invoiceUrl != null && invoiceUrl.isNotEmpty) ? invoiceUrl : null,
             voucherCode: cartProvider.selectedVoucher?.code,
             voucherDiscountAmount: cartProvider.discountAmount,
@@ -940,7 +1090,9 @@ class _CartScreenState extends State<CartScreen> {
           invoiceNumber: invoiceNumber,
           companyId: brandingProvider.selectedMerchantId!,
         );
-      } else if (_paymentMethod != "Bayar di Kasir" && response['qrisUrl'] != null && response['qrisUrl'].toString().isNotEmpty) {
+      } else if (serverStatus.toUpperCase() == 'PAID' && actualPointsUsed > 0) {
+        _showPaidByPointsDialog(primaryColor, actualPointsUsed);
+      } else if (effectivePaymentMethod != "Bayar di Kasir" && response['qrisUrl'] != null && response['qrisUrl'].toString().isNotEmpty) {
         _showPaymentDialog(
           primaryColor, 
           response['qrisUrl'], 
@@ -950,7 +1102,15 @@ class _CartScreenState extends State<CartScreen> {
         _showSuccessDialog(primaryColor);
       }
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Gagal memproses pesanan: ${response['message'] ?? ''}"), backgroundColor: Colors.redAccent));
+      final errMsg = (response['message'] ?? '').toString();
+      if (errMsg.toLowerCase().contains('karyawan')) {
+        await ApiService.clearEmployeeSession();
+        if (cartProvider.selectedVoucher?.isEmployeeVoucher == true) {
+          cartProvider.selectVoucher(null);
+        }
+        brandingProvider.fetchVouchers();
+      }
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Gagal memproses pesanan: $errMsg"), backgroundColor: Colors.redAccent));
     }
   }
 
@@ -1006,6 +1166,41 @@ class _CartScreenState extends State<CartScreen> {
     );
   }
 
+  void _showPaidByPointsDialog(Color primaryColor, int pointsUsed) {
+    final formattedPts = NumberFormat.decimalPattern('id').format(pointsUsed);
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: const Column(
+          children: [
+            Icon(Icons.check_circle_rounded, color: Color(0xFF10B981), size: 64),
+            SizedBox(height: 14),
+            Text("Lunas dengan Poin!", style: TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold)),
+          ],
+        ),
+        content: Text(
+          "Pembayaran menggunakan $formattedPts Poin berhasil. Pesanan Anda sudah langsung diteruskan ke outlet!",
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Color(0xFF64748B)),
+        ),
+        actions: [
+          Center(
+            child: TextButton(
+              onPressed: () {
+                Navigator.pop(context);
+                Navigator.pop(context);
+              },
+              child: Text("OK", style: TextStyle(color: primaryColor, fontWeight: FontWeight.bold, fontSize: 18)),
+            ),
+          )
+        ],
+      ),
+    );
+  }
+
   void _showSuccessDialog(Color primaryColor) {
     showDialog(
       context: context,
@@ -1031,7 +1226,48 @@ class _CartScreenState extends State<CartScreen> {
   }
 
   Widget _buildPaymentOptions(BrandingProvider brandingProvider, Color primaryColor, String? qrisUrl, String? paymentInstructions, List<BankAccount> bankAccounts) {
-    
+    final cartProvider = Provider.of<CartProvider>(context);
+    if (cartProvider.isFullyPaidByPoints) {
+      return Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: const Color(0xFFECFDF5),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: const Color(0xFF10B981)),
+        ),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(9),
+              decoration: BoxDecoration(
+                color: const Color(0xFF10B981).withOpacity(0.15),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.stars_rounded, color: Color(0xFF059669), size: 22),
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Lunas 100% dengan Poin",
+                    style: TextStyle(color: Color(0xFF065F46), fontWeight: FontWeight.bold, fontSize: 14),
+                  ),
+                  SizedBox(height: 2),
+                  Text(
+                    "Total bayar Rp0 • Tidak dikenakan biaya layanan aplikasi",
+                    style: TextStyle(color: Color(0xFF047857), fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.check_circle_rounded, color: Color(0xFF10B981), size: 22),
+          ],
+        ),
+      );
+    }
+
     // Widget daftar rekening bank
     Widget? bankAccountChild = bankAccounts.isNotEmpty
       ? Column(

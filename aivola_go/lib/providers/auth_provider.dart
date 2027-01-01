@@ -31,6 +31,7 @@ class AuthProvider with ChangeNotifier {
 
   void logout() {
     ApiService.logout();
+    ApiService.clearEmployeeSession();
     _user = null;
     notifyListeners();
   }

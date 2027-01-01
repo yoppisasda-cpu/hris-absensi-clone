@@ -31,6 +31,148 @@ class ApiService {
     return prefs.getString('token');
   }
 
+  // --- SESI DISKON KARYAWAN (HYBRID SHORTCUT DARI APLIKASI AIVOLA) ---
+  static Future<void> clearEmployeeSession() async {
+    final prefs = await SharedPreferences.getInstance();
+    final existingAuthToken = prefs.getString('token');
+    final empName = prefs.getString('emp_name');
+    final currentUserName = prefs.getString('userName');
+    if ((existingAuthToken == null || existingAuthToken.isEmpty) &&
+        empName != null &&
+        currentUserName == empName) {
+      await prefs.remove('userName');
+      await prefs.remove('userPoints');
+    }
+    await prefs.remove('emp_session_token');
+    await prefs.remove('emp_session_expires_at');
+    await prefs.remove('emp_name');
+    await prefs.remove('emp_company_id');
+    await prefs.remove('emp_franchise_ids');
+    await prefs.remove('emp_customer_id');
+    await prefs.remove('emp_points');
+  }
+
+  static Future<Map<String, dynamic>?> getValidEmployeeSession({int? forMerchantId}) async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString('emp_session_token');
+    final expiresAtMs = prefs.getInt('emp_session_expires_at');
+    if (token == null || token.isEmpty || expiresAtMs == null) return null;
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (nowMs >= expiresAtMs) {
+      await clearEmployeeSession();
+      return null;
+    }
+
+    final franchiseStrList = prefs.getStringList('emp_franchise_ids') ?? [];
+    final franchiseIds = franchiseStrList.map((e) => int.tryParse(e)).whereType<int>().toList();
+    final empCompanyId = prefs.getInt('emp_company_id');
+    if (franchiseIds.isEmpty && empCompanyId != null) {
+      franchiseIds.add(empCompanyId);
+    }
+
+    if (forMerchantId != null && !franchiseIds.contains(forMerchantId)) {
+      return null;
+    }
+
+    final remainingMinutes = ((expiresAtMs - nowMs) / 60000).ceil();
+    return {
+      'token': token,
+      'name': prefs.getString('emp_name') ?? 'Karyawan',
+      'expiresAtMs': expiresAtMs,
+      'remainingMinutes': remainingMinutes > 0 ? remainingMinutes : 1,
+      'companyId': empCompanyId,
+      'franchiseIds': franchiseIds,
+      'customerId': prefs.getInt('emp_customer_id'),
+    };
+  }
+
+  static Future<Map<String, dynamic>> exchangeEmployeeLaunchToken(
+    String empToken, {
+    int? merchantId,
+  }) async {
+    try {
+      final response = await http.post(
+        Uri.parse("$baseUrl/public/aivola-go/employee-session"),
+        headers: {"Content-Type": "application/json"},
+        body: jsonEncode({
+          "token": empToken,
+          if (merchantId != null) "merchantId": merchantId,
+        }),
+      );
+      final data = jsonDecode(response.body);
+      if (response.statusCode == 200 && data['success'] == true) {
+        final prefs = await SharedPreferences.getInstance();
+        final expiresAtStr = data['expiresAt']?.toString();
+        final expiresAtMs = expiresAtStr != null
+            ? DateTime.parse(expiresAtStr).millisecondsSinceEpoch
+            : DateTime.now().add(const Duration(hours: 2)).millisecondsSinceEpoch;
+        final franchiseIds = (data['franchiseCompanyIds'] as List<dynamic>? ?? [])
+            .map((e) => e.toString())
+            .toList();
+
+        await prefs.setString('emp_session_token', data['sessionToken'].toString());
+        await prefs.setInt('emp_session_expires_at', expiresAtMs);
+        await prefs.setString('emp_name', (data['employeeName'] ?? 'Karyawan').toString());
+        if (data['employeeCompanyId'] != null) {
+          await prefs.setInt('emp_company_id', (data['employeeCompanyId'] as num).toInt());
+        }
+        await prefs.setStringList('emp_franchise_ids', franchiseIds);
+        if (data['customerId'] != null) {
+          await prefs.setInt('emp_customer_id', (data['customerId'] as num).toInt());
+        }
+        final empPoints = (data['customerPoints'] as num?)?.toInt() ?? 0;
+        await prefs.setInt('emp_points', empPoints);
+
+        // Jika belum login akun pelanggan reguler, tampilkan nama & saldo poin karyawan
+        final existingAuthToken = prefs.getString('token');
+        if (existingAuthToken == null || existingAuthToken.isEmpty) {
+          await prefs.setString('userName', (data['employeeName'] ?? 'Karyawan').toString());
+          await prefs.setInt('userPoints', empPoints);
+        }
+
+        return {
+          'success': true,
+          'employeeCompanyId': (data['employeeCompanyId'] as num?)?.toInt(),
+          'employeeName': data['employeeName'],
+          'customerPoints': empPoints,
+        };
+      }
+      return {'success': false, 'message': data['error'] ?? 'Token karyawan tidak valid'};
+    } catch (e) {
+      print('[EmployeeSession] exchange error: $e');
+      return {'success': false, 'message': e.toString()};
+    }
+  }
+
+  static Future<int?> fetchEmployeePoints({int? merchantId}) async {
+    try {
+      final empSession = await getValidEmployeeSession(forMerchantId: merchantId);
+      if (empSession == null || empSession['token'] == null) return null;
+      final query = merchantId != null ? '?merchantId=$merchantId' : '';
+      final response = await http.get(
+        Uri.parse("$baseUrl/public/aivola-go/employee-points$query"),
+        headers: {
+          "x-employee-session": empSession['token'].toString(),
+        },
+      );
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final pts = (data['points'] as num?)?.toInt() ?? 0;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setInt('emp_points', pts);
+        if (data['customerId'] != null) {
+          await prefs.setInt('emp_customer_id', (data['customerId'] as num).toInt());
+        }
+        return pts;
+      }
+      return null;
+    } catch (e) {
+      print('[EmployeeSession] fetch points error: $e');
+      return null;
+    }
+  }
+
   static Future<Map<String, dynamic>> login(String email, String password) async {
     try {
       final response = await http.post(
@@ -258,12 +400,16 @@ class ApiService {
   }) async {
     try {
       final token = await getToken();
+      final empSession = await getValidEmployeeSession(forMerchantId: companyId);
       Map<String, String> headers = {
         "Content-Type": "application/json",
         "x-tenant-id": companyId.toString(),
       };
       if (token != null && token.isNotEmpty && token != "null" && token != "undefined") {
         headers["Authorization"] = "Bearer $token";
+      }
+      if (empSession != null && empSession['token'] != null) {
+        headers["x-employee-session"] = empSession['token'].toString();
       }
 
       final response = await http.post(
@@ -291,6 +437,10 @@ class ApiService {
         return {
           "success": true,
           "invoiceNumber": data['invoiceNumber'],
+          "status": data['status'],
+          "paymentMethod": data['paymentMethod'],
+          "pointsUsed": data['pointsUsed'],
+          "remainingPoints": data['remainingPoints'],
           "platformFee": data['platformFee'],
           "grandTotalWithFee": data['grandTotalWithFee'],
           "invoiceUrl": data['invoiceUrl'],
@@ -327,12 +477,16 @@ class ApiService {
   }) async {
     try {
       final token = await getToken();
+      final empSession = await getValidEmployeeSession(forMerchantId: companyId);
       Map<String, String> headers = {
         "Content-Type": "application/json",
         "x-tenant-id": companyId.toString(),
       };
       if (token != null && token.isNotEmpty && token != "null" && token != "undefined") {
         headers["Authorization"] = "Bearer $token";
+      }
+      if (empSession != null && empSession['token'] != null) {
+        headers["x-employee-session"] = empSession['token'].toString();
       }
 
       final response = await http.post(

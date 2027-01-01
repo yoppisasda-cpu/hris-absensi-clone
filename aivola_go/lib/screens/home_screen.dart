@@ -436,6 +436,53 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (brandingProvider.hasEmployeeSession)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              decoration: BoxDecoration(
+                color: const Color(0xFFECFDF5),
+                border: Border.all(color: const Color(0xFFA7F3D0)),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF10B981).withOpacity(0.15),
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    child: const Icon(Icons.verified_user_rounded, color: Color(0xFF059669), size: 18),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          "Mode Karyawan Aktif • ${brandingProvider.employeeSessionName ?? 'Karyawan'}",
+                          style: GoogleFonts.outfit(
+                            color: const Color(0xFF065F46),
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          brandingProvider.vouchers.any((v) => v.isEmployeeVoucher)
+                              ? "Diskon karyawan otomatis aktif di keranjang • Sisa ~${brandingProvider.employeeSessionRemainingMinutes} menit"
+                              : "Terhubung dengan akun karyawan Aivola • Sisa ~${brandingProvider.employeeSessionRemainingMinutes} menit",
+                          style: const TextStyle(color: Color(0xFF047857), fontSize: 11.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
           if (isQrTableMode)
             Container(
               width: double.infinity,
@@ -526,9 +573,17 @@ class _HomeScreenState extends State<HomeScreen> {
                 itemBuilder: (context, index) {
                   final v = brandingProvider.vouchers[index];
                   String title = v.discountType == 'PERCENTAGE' ? "${v.discountValue.toInt()}% OFF" : CurrencyFormat.convertToIdr(v.discountValue, 0);
+                  final subtitle = v.isEmployeeVoucher
+                      ? (v.minPurchase > 0
+                          ? "Khusus Karyawan • Min. ${CurrencyFormat.convertToIdr(v.minPurchase, 0)}"
+                          : "Khusus Karyawan • Otomatis Aktif")
+                      : "Min. belanja ${CurrencyFormat.convertToIdr(v.minPurchase, 0)}";
+                  final cardColor = v.isEmployeeVoucher
+                      ? const Color(0xFF059669)
+                      : (index % 2 == 0 ? const Color(0xFFF97316) : const Color(0xFF2563EB));
                   return GestureDetector(
                     onTap: () => _confirmClaimVoucher(context, v),
-                    child: _buildVoucherCard(title, "Min. belanja ${CurrencyFormat.convertToIdr(v.minPurchase, 0)}", index % 2 == 0 ? const Color(0xFFF97316) : const Color(0xFF2563EB))
+                    child: _buildVoucherCard(title, subtitle, cardColor)
                   );
                 },
               ),
@@ -1022,6 +1077,20 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _confirmClaimVoucher(BuildContext context, model.Voucher voucher) async {
+    if (voucher.isEmployeeVoucher) {
+      final cartProvider = Provider.of<CartProvider>(context, listen: false);
+      if (cartProvider.subtotal >= voucher.minPurchase) {
+        cartProvider.selectVoucher(voucher);
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFF059669),
+          content: Text("Diskon karyawan ${voucher.code} otomatis aktif di keranjang belanja!"),
+        ),
+      );
+      return;
+    }
+
     final token = await ApiService.getToken();
     if (!context.mounted) return;
 

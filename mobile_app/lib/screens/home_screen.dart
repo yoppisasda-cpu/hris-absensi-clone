@@ -22,6 +22,7 @@ import 'employee_id_screen.dart';
 import 'learning_center_screen.dart';
 import 'pos_screen.dart';
 import 'assignment_list_screen.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class HomeScreen extends StatefulWidget {
   @override
@@ -59,6 +60,51 @@ class _HomeScreenState extends State<HomeScreen> {
       return iosInfo.identifierForVendor; // unique ID on iOS
     }
     return null;
+  }
+
+  bool _isOpeningAivolaGo = false;
+
+  Future<void> _openAivolaGo() async {
+    if (_isOpeningAivolaGo) return;
+    _isOpeningAivolaGo = true;
+    Uri uri = Uri.parse('https://order.aivola.id');
+    try {
+      final tokenData = await _apiService.getAivolaGoLaunchToken();
+      final token = tokenData['token']?.toString();
+      final companyId = tokenData['companyId'];
+      if (token != null && token.isNotEmpty) {
+        final queryParams = <String, String>{
+          'empToken': token,
+          if (companyId != null) 'tenant': companyId.toString(),
+        };
+        uri = Uri.https('order.aivola.id', '/', queryParams);
+      }
+    } catch (_) {
+      // Fallback aman ke URL utama Aivola GO jika gagal mengambil token karyawan
+    }
+
+    bool launched = false;
+    try {
+      launched = await launchUrl(uri, mode: LaunchMode.inAppBrowserView);
+    } catch (_) {
+      launched = false;
+    }
+    if (!launched) {
+      try {
+        launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      } catch (_) {
+        launched = false;
+      }
+    }
+    _isOpeningAivolaGo = false;
+    if (!launched && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Tidak dapat membuka Aivola GO. Pastikan browser tersedia.'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    }
   }
 
   Future<void> _checkStatus() async {
@@ -657,7 +703,105 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
 
-              SizedBox(height: 32),
+              const SizedBox(height: 18),
+
+              // Shortcut Hybrid: Aivola GO (Pesan Makanan & Minuman)
+              Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: _openAivolaGo,
+                  borderRadius: BorderRadius.circular(18),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFF2563EB), Color(0xFF1D4ED8)],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                      borderRadius: BorderRadius.circular(18),
+                      boxShadow: [
+                        BoxShadow(
+                          color: const Color(0xFF2563EB).withOpacity(0.28),
+                          blurRadius: 14,
+                          offset: const Offset(0, 6),
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withOpacity(0.18),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: const Icon(
+                            Icons.storefront_rounded,
+                            color: Colors.white,
+                            size: 26,
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: [
+                                  const Text(
+                                    'Aivola GO',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white.withOpacity(0.2),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: const Text(
+                                      'Pesan Online',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                'Pesan makanan & minuman • Diskon karyawan otomatis aktif',
+                                style: TextStyle(
+                                  color: Colors.white.withOpacity(0.9),
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        const Icon(
+                          Icons.arrow_forward_ios_rounded,
+                          color: Colors.white,
+                          size: 16,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+
+              SizedBox(height: 28),
 
               // Tombol Absen Utama
               Center(

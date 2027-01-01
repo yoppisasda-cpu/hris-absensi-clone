@@ -4,6 +4,7 @@ import { Server } from 'socket.io';
 import dotenv from 'dotenv';
 import path from 'path';
 import { resolveMidtransConfig, calculatePlatformFee, resolveActiveGateway, createMidtransSnapTransaction, registerMidtransRoutes } from './src/lib/midtrans';
+import { verifyActiveEmployeeGoSession, ensureEmployeeCustomer, fetchActiveEmployeeVouchers, registerEmployeeGoRoutes } from './src/lib/employeeGo';
 
 // --- INITIALIZE ENVIRONMENT FIRST ---
 dotenv.config({ path: path.resolve(__dirname, '.env') });
@@ -348,7 +349,7 @@ const JWT_SECRET = process.env.JWT_SECRET || 'supersecret_hris_key_123';
 app.use(cors({
   origin: '*', // Allow all for dev
   methods: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'x-tenant-id']
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-tenant-id', 'x-employee-session']
 }));
 app.use(compression({
   threshold: 1024,
@@ -22081,6 +22082,43 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
       finalCustomerId = guest.id;
     }
 
+    // Verifikasi sesi Diskon Karyawan dari Aivola GO (Hybrid Shortcut) + cek aktif di DB
+    const rawEmpSessionHeader = (req.headers['x-employee-session'] as string) || req.body?.employeeSessionToken;
+    const empGoSession = await verifyActiveEmployeeGoSession(prisma, rawEmpSessionHeader, tenantId);
+    if (empGoSession && !finalCashierId) {
+      const empCustomer = await ensureEmployeeCustomer(
+        prisma,
+        tenantId,
+        empGoSession.userId,
+        empGoSession.name,
+        empGoSession.franchiseCompanyIds
+      );
+      if (empCustomer) {
+        finalCustomerId = empCustomer.id;
+      }
+    }
+
+    if (voucherId) {
+      const preVoucher = await prisma.voucher.findUnique({ where: { id: parseInt(voucherId) } });
+      const isPreEmployeeVoucher = Boolean(
+        preVoucher &&
+        preVoucher.discountType !== 'STORED_VALUE' &&
+        (preVoucher.targetAudience === 'EMPLOYEE' || preVoucher.code.toUpperCase() === 'KARYAWAN')
+      );
+      if (isPreEmployeeVoucher) {
+        const allowedFranchiseIds = empGoSession
+          ? empGoSession.franchiseCompanyIds
+          : await getFranchiseCompanyIds(tenantId);
+        const isVoucherInScope = preVoucher!.companyId === tenantId || allowedFranchiseIds.includes(preVoucher!.companyId);
+        const isStaffOrVerifiedEmployee = Boolean(finalCashierId) || Boolean(empGoSession);
+        if (!isStaffOrVerifiedEmployee || !isVoucherInScope) {
+          return res.status(403).json({
+            error: 'Voucher khusus karyawan tidak valid atau sesi karyawan telah berakhir. Silakan buka ulang Aivola GO dari aplikasi Aivola.'
+          });
+        }
+      }
+    }
+
     if (!items || !Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ error: 'Minimal harus ada 1 barang' });
     }
@@ -22101,6 +22139,12 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
         const isNotExpired = (!voucher?.validUntil || voucher.validUntil >= now) && (!voucher?.validFrom || voucher.validFrom <= now);
         const hasQuota = !voucher?.quota || voucher.usedCount < voucher.quota;
         const isPublicVoucher = voucher?.targetAudience === 'PUBLIC' && voucher?.discountType !== 'STORED_VALUE' && voucher?.code.toUpperCase() !== 'KARYAWAN';
+        const isEmployeeVoucher = Boolean(
+          voucher &&
+          voucher.discountType !== 'STORED_VALUE' &&
+          (voucher.targetAudience === 'EMPLOYEE' || voucher.code.toUpperCase() === 'KARYAWAN') &&
+          (Boolean(finalCashierId) || Boolean(empGoSession))
+        );
 
         let totalQuantity = 0;
         for (const item of items) {
@@ -22124,7 +22168,7 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
           }
         }
 
-        if (voucher && voucher.isActive && isNotExpired && hasQuota && (voucher.discountType === 'STORED_VALUE' || isPublicVoucher) && (voucher.minPurchase === 0 || validPurchase || validQuantity)) {
+        if (voucher && voucher.isActive && isNotExpired && hasQuota && (voucher.discountType === 'STORED_VALUE' || isPublicVoucher || isEmployeeVoucher) && (voucher.minPurchase === 0 || validPurchase || validQuantity)) {
           voucherCode = voucher.code;
           if (voucher.discountType === 'PERCENTAGE') {
             voucherDiscountAmount = discountableSubtotal * (voucher.discountValue / 100);
@@ -22173,8 +22217,33 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
         }
       }
 
-      const pointsUsedNum = pointsUsed ? parseInt(pointsUsed) : 0;
-      const totalAmount = Math.max(0, subtotal - voucherDiscountAmount - pointsUsedNum);
+      const remainingAfterVoucher = Math.max(0, Math.round(subtotal - voucherDiscountAmount));
+      const requestedPoints = Math.max(0, Math.floor(Number(pointsUsed) || 0));
+      let pointsUsedNum = 0;
+      let custBalanceAfterRedeem: number | null = null;
+      let custPhoneForSync: string | null = null;
+
+      if (requestedPoints > 0 && finalCustomerId) {
+        const canRedeemPoints =
+          Boolean(finalCashierId) ||
+          Boolean(empGoSession) ||
+          (userRole === 'CUSTOMER' && userId === finalCustomerId);
+        if (canRedeemPoints) {
+          const custForPoints = await tx.customer.findUnique({
+            where: { id: finalCustomerId },
+            select: { id: true, points: true, phone: true }
+          });
+          const actualAvailablePoints = Math.max(0, Math.floor(Number(custForPoints?.points) || 0));
+          pointsUsedNum = Math.min(requestedPoints, actualAvailablePoints, remainingAfterVoucher);
+          custBalanceAfterRedeem = Math.max(0, actualAvailablePoints - pointsUsedNum);
+          custPhoneForSync = custForPoints?.phone || null;
+        }
+      }
+
+      const totalAmount = Math.max(0, remainingAfterVoucher - pointsUsedNum);
+      const isFullyPaidByPoints = totalAmount === 0 && pointsUsedNum > 0;
+      const resolvedStatus = isFullyPaidByPoints ? 'PAID' : (status || 'PAID');
+      const resolvedPaymentMethod = isFullyPaidByPoints ? 'POIN' : (paymentMethod || 'Bayar di Kasir');
 
       // 2. Generate Invoice Number
       const dateVal = date ? new Date(date) : new Date();
@@ -22208,7 +22277,7 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
         dueDateVal,
         totalAmount,
         totalCommission,
-        status || 'PAID',
+        resolvedStatus,
         accountId ? parseInt(accountId) : null,
         notes,
         voucherCode,
@@ -22216,7 +22285,7 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
         saleType || 'WALK_IN',
         pointsUsedNum,
         deliveryMethod || 'Dine-in',
-        paymentMethod || 'Bayar di Kasir',
+        resolvedPaymentMethod,
         taxRate || 0,
         taxAmount || 0,
         memberDiscountAmount || 0,
@@ -22229,12 +22298,17 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
       if (finalCustomerId) {
         const custId = finalCustomerId;
 
-        // 1. Redeem Points
+        // 1. Redeem Points (atomic conditional guard agar tidak bisa double-spend / minus)
         if (pointsUsedNum > 0) {
-          await tx.customer.update({
-            where: { id: custId },
+          const redeemRes = await tx.customer.updateMany({
+            where: { id: custId, points: { gte: pointsUsedNum } },
             data: { points: { decrement: pointsUsedNum } }
           });
+          if (redeemRes.count === 0) {
+            const ptsErr: any = new Error('Saldo poin tidak mencukupi. Silakan muat ulang keranjang.');
+            ptsErr.statusCode = 409;
+            throw ptsErr;
+          }
           await tx.pointHistory.create({
             data: {
               customerId: custId,
@@ -22243,11 +22317,25 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
               description: `Tukar poin untuk pesanan ${invoiceNumber}`
             }
           });
+          // Sinkronkan saldo poin terbaru ke profil pelanggan/karyawan yang sama di grup franchise
+          if (custPhoneForSync && custBalanceAfterRedeem !== null) {
+            const franchiseIds = await getFranchiseCompanyIds(tenantId, tx);
+            if (franchiseIds.length > 1) {
+              await tx.customer.updateMany({
+                where: {
+                  companyId: { in: franchiseIds },
+                  phone: custPhoneForSync,
+                  id: { not: custId }
+                },
+                data: { points: custBalanceAfterRedeem }
+              });
+            }
+          }
         }
 
         // 2. Earn Points (e.g., 1 point for every Rp 1,000 spent) - Only if NOT pending
         const earnedPoints = Math.floor(totalAmount / 1000);
-        if (earnedPoints > 0 && status !== 'PENDING') {
+        if (earnedPoints > 0 && resolvedStatus !== 'PENDING') {
           await tx.customer.update({
             where: { id: custId },
             data: {
@@ -22392,7 +22480,7 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
         const cust = await tx.customer.findUnique({ where: { id: finalCustomerId } });
         customerEmail = cust?.email;
       }
-      return { id: saleId, saleId, invoiceNumber, totalAmount, paymentMethod: paymentMethod || 'Bayar di Kasir', customerEmail };
+      return { id: saleId, saleId, invoiceNumber, totalAmount, status: resolvedStatus, paymentMethod: resolvedPaymentMethod, pointsUsed: pointsUsedNum, remainingPoints: custBalanceAfterRedeem, customerEmail };
     }, {
       maxWait: 5000,
       timeout: 30000
@@ -22434,7 +22522,7 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
     const activeGateway = resolveActiveGateway(companyInfo, resolveXenditSecret);
 
     if (isOnlinePaymentEligible && activeGateway === 'MIDTRANS' && companyInfo) {
-      const customerNameForSnap = (typeof notes === 'string' && notes.match(/Guest Name:\s*([^\n]+)/i)?.[1]?.trim()) || 'Pelanggan Aivola';
+      const customerNameForSnap = (typeof notes === 'string' && notes.match(/Guest Name:\s*([^\n]+)/i)?.[1]?.trim()) || (empGoSession ? `${empGoSession.name} (Karyawan)` : 'Pelanggan Aivola');
       const snapRes = await createMidtransSnapTransaction({
         company: companyInfo,
         tenantId,
@@ -22501,12 +22589,12 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
       platformFee: appliedPlatformFee,
       grandTotalWithFee: Number(result.totalAmount) + appliedPlatformFee,
       invoiceUrl,
-      qrisUrl: invoiceUrl ? null : qrisUrl,
+      qrisUrl: (invoiceUrl || result.status === 'PAID') ? null : qrisUrl,
       paymentInstructions
     });
 
     // --- SOCKET NOTIFICATION ---
-    const orderStatus = req.body.status || 'PENDING';
+    const orderStatus = result.status || req.body.status || 'PENDING';
     const targetBranchId = req.body.branchId || finalBranchId;
 
     console.log(`[Socket Debug] Order created with status: ${orderStatus}, target branch: ${targetBranchId}`);
@@ -22545,7 +22633,7 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
           invoiceNumber: result.invoiceNumber,
           totalAmount: finalTotal,
           customerName: resolvedCustomerName,
-          paymentMethod: req.body.paymentMethod || 'Bayar di Kasir',
+          paymentMethod: result.paymentMethod || req.body.paymentMethod || 'Bayar di Kasir',
           deliveryMethod: req.body.deliveryMethod || 'Dine-in',
           notes: notes || null,
           status: orderStatus,
@@ -22570,6 +22658,9 @@ app.post('/api/sales', tenantMiddleware, async (req: Request, res: Response) => 
     }
   } catch (error: any) {
     console.error("DEBUG SALE CREATE ERROR:", error);
+    if (error?.statusCode) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
     res.status(500).json({ error: 'Gagal mencatat penjualan: ' + error.message });
   }
 });
@@ -22785,10 +22876,20 @@ app.patch('/api/sales/:id/status', tenantMiddleware, async (req: Request, res: R
               data: { points: { decrement: ph.amount } }
             });
           } else if (ph.type === 'REDEEM') {
-            await tx.customer.update({
+            const refundedCust = await tx.customer.update({
               where: { id: ph.customerId },
-              data: { points: { increment: ph.amount } }
+              data: { points: { increment: ph.amount } },
+              select: { id: true, phone: true, points: true }
             });
+            if (refundedCust?.phone) {
+              const franchiseIds = await getFranchiseCompanyIds(tenantId, tx);
+              if (franchiseIds.length > 1) {
+                await tx.customer.updateMany({
+                  where: { companyId: { in: franchiseIds }, phone: refundedCust.phone, id: { not: refundedCust.id } },
+                  data: { points: refundedCust.points }
+                });
+              }
+            }
           }
         }
         await tx.pointHistory.deleteMany({ where: { description: { contains: sale.invoiceNumber } } });
@@ -28578,6 +28679,19 @@ app.get('/api/companies/public/:id/vouchers', async (req: Request, res: Response
       orderBy: { createdAt: 'desc' }
     });
     const availableVouchers = vouchers.filter(v => v.quota === 0 || v.usedCount < v.quota);
+    const empSession = await verifyActiveEmployeeGoSession(prisma, req.headers['x-employee-session'] as string, companyId);
+    if (empSession) {
+      const empVouchers = await fetchActiveEmployeeVouchers(prisma, companyId, empSession.franchiseCompanyIds);
+      const seen = new Set<number>();
+      const merged: any[] = [];
+      for (const v of [...empVouchers, ...availableVouchers]) {
+        if (!seen.has(v.id)) {
+          seen.add(v.id);
+          merged.push(v);
+        }
+      }
+      return res.json(merged);
+    }
     res.json(availableVouchers);
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch vouchers.' });
@@ -28655,6 +28769,7 @@ app.post('/api/payments/xendit/webhook', async (req: Request, res: Response) => 
 
 // Register Midtrans Test, Superadmin Settlement Report, and Webhook routes
 registerMidtransRoutes(app, prisma, tenantMiddleware, io, branchSockets);
+registerEmployeeGoRoutes(app, prisma, tenantMiddleware, getFranchiseCompanyIds);
 
 // --- AI SUPPORT ASSISTANT ---
 const { GoogleGenerativeAI } = require('@google/generative-ai');

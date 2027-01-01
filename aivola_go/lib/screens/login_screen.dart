@@ -10,6 +10,7 @@ import 'forgot_password_screen.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../providers/cart_provider.dart';
+import '../services/api_service.dart';
 // ignore: avoid_web_libraries_in_flutter
 import 'package:universal_html/html.dart' as html show window;
 
@@ -74,29 +75,62 @@ class _LoginScreenState extends State<LoginScreen> {
 
     final tenantParam = queryParams['tenant'];
     final tableParam = queryParams['table'];
+    final empTokenParam = queryParams['empToken'];
 
     final branding = Provider.of<BrandingProvider>(context, listen: false);
     final cart = Provider.of<CartProvider>(context, listen: false);
 
-    if (tenantParam != null) {
-      final tenantId = int.tryParse(tenantParam);
-      if (tenantId != null) {
-        print('[DeepLink] QR flow: tenant=$tenantId table=$tableParam');
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setInt('selectedMerchantId', tenantId);
-        await branding.loadBranding();
-        
-        if (tableParam != null) {
-          cart.tableNumber = tableParam;
+    int? effectiveTenantId = tenantParam != null ? int.tryParse(tenantParam) : null;
+
+    // Hybrid Shortcut dari aplikasi karyawan Aivola: tukar empToken (15m) -> sesi 2 jam
+    if (empTokenParam != null && empTokenParam.isNotEmpty) {
+      final empRes = await ApiService.exchangeEmployeeLaunchToken(
+        empTokenParam,
+        merchantId: effectiveTenantId,
+      );
+      if (empRes['success'] == true) {
+        if (effectiveTenantId == null && empRes['employeeCompanyId'] != null) {
+          effectiveTenantId = empRes['employeeCompanyId'] as int;
         }
-        
+      } else {
+        await ApiService.clearEmployeeSession();
         if (mounted) {
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute(builder: (context) => HomeScreen())
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: const Color(0xFFD97706),
+              content: Text(
+                (empRes['message'] ?? 'Tautan diskon karyawan kedaluwarsa. Buka ulang dari aplikasi Aivola.').toString(),
+              ),
+            ),
           );
         }
-        return;
       }
+      // Hapus empToken dari address bar browser agar tidak mudah dibagikan/bocor
+      if (kIsWeb) {
+        try {
+          final cleanParams = Map<String, String>.from(queryParams)..remove('empToken');
+          final cleanQuery = cleanParams.isNotEmpty ? '?${Uri(queryParameters: cleanParams).query}' : '';
+          html.window.history.replaceState(null, '', '/$cleanQuery');
+        } catch (_) {}
+      }
+    }
+
+    if (effectiveTenantId != null) {
+      print('[DeepLink] Direct flow: tenant=$effectiveTenantId table=$tableParam');
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt('selectedMerchantId', effectiveTenantId);
+      await branding.loadBranding();
+
+      if (tableParam != null) {
+        cart.tableNumber = tableParam;
+      }
+
+      if (mounted) {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (context) => HomeScreen())
+        );
+      }
+      return;
     }
 
     if (branding.selectedMerchantId != null) {

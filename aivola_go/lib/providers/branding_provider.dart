@@ -52,6 +52,9 @@ class BrandingProvider with ChangeNotifier {
   String _platformFeeType = 'FLAT';
   double _platformFeeValue = 1000.0;
   double? _platformFeeMax;
+  bool _hasEmployeeSession = false;
+  String? _employeeSessionName;
+  int _employeeSessionRemainingMinutes = 0;
 
   Color get primaryColor => _primaryColor;
   Color get secondaryColor => _secondaryColor;
@@ -77,6 +80,23 @@ class BrandingProvider with ChangeNotifier {
   String get platformFeeType => _platformFeeType;
   double get platformFeeValue => _platformFeeValue;
   double? get platformFeeMax => _platformFeeMax;
+  bool get hasEmployeeSession => _hasEmployeeSession;
+  String? get employeeSessionName => _employeeSessionName;
+  int get employeeSessionRemainingMinutes => _employeeSessionRemainingMinutes;
+
+  Future<void> refreshEmployeeSessionStatus() async {
+    final empSession = await ApiService.getValidEmployeeSession(forMerchantId: _selectedMerchantId);
+    if (empSession != null) {
+      _hasEmployeeSession = true;
+      _employeeSessionName = empSession['name']?.toString();
+      _employeeSessionRemainingMinutes = (empSession['remainingMinutes'] as num?)?.toInt() ?? 0;
+    } else {
+      _hasEmployeeSession = false;
+      _employeeSessionName = null;
+      _employeeSessionRemainingMinutes = 0;
+    }
+    notifyListeners();
+  }
 
   double calculatePlatformFee(double orderTotal, {required bool isOnlinePayment}) {
     if (!isOnlinePayment || !_xenditEnabled || !_platformFeeEnabled || orderTotal <= 0) {
@@ -166,6 +186,7 @@ class BrandingProvider with ChangeNotifier {
     }
 
     if (_selectedMerchantId != null) {
+      await refreshEmployeeSessionStatus();
       fetchLatestMerchantInfo(_selectedMerchantId!);
       fetchBanners();
       fetchVouchers();
@@ -274,8 +295,23 @@ class BrandingProvider with ChangeNotifier {
     if (_selectedMerchantId == null) return;
     print("DEBUG: Fetching vouchers for company ID: $_selectedMerchantId");
     try {
+      final empSession = await ApiService.getValidEmployeeSession(forMerchantId: _selectedMerchantId);
+      if (empSession != null) {
+        _hasEmployeeSession = true;
+        _employeeSessionName = empSession['name']?.toString();
+        _employeeSessionRemainingMinutes = (empSession['remainingMinutes'] as num?)?.toInt() ?? 0;
+      } else {
+        _hasEmployeeSession = false;
+        _employeeSessionName = null;
+        _employeeSessionRemainingMinutes = 0;
+      }
+
       final url = '${ApiService.baseUrl}/companies/public/$_selectedMerchantId/vouchers';
-      final response = await http.get(Uri.parse(url));
+      final headers = <String, String>{};
+      if (empSession != null && empSession['token'] != null) {
+        headers['x-employee-session'] = empSession['token'].toString();
+      }
+      final response = await http.get(Uri.parse(url), headers: headers);
       if (response.statusCode == 200) {
         final List<dynamic> data = json.decode(response.body);
         print("DEBUG: Found ${data.length} vouchers");
@@ -345,6 +381,9 @@ class BrandingProvider with ChangeNotifier {
     _bankAccounts = [];
     _banners = [];
     _vouchers = [];
+    _hasEmployeeSession = false;
+    _employeeSessionName = null;
+    _employeeSessionRemainingMinutes = 0;
     notifyListeners();
   }
 
@@ -395,6 +434,11 @@ class BrandingProvider with ChangeNotifier {
       _allowBankTransfer = true;
       _allowQrisPayment = true;
       _bankAccounts = [];
+      _banners = [];
+      _vouchers = [];
+      _hasEmployeeSession = false;
+      _employeeSessionName = null;
+      _employeeSessionRemainingMinutes = 0;
       await prefs.setBool('xenditEnabled', false);
       await prefs.remove('qrisUrl');
       await prefs.remove('paymentInstructions');

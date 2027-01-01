@@ -7,6 +7,7 @@ class Voucher {
   final double? maxDiscount;
   final DateTime? validUntil;
   final bool isActive;
+  final String targetAudience;
 
   Voucher({
     required this.id,
@@ -17,7 +18,11 @@ class Voucher {
     this.maxDiscount,
     this.validUntil,
     required this.isActive,
+    this.targetAudience = 'PUBLIC',
   });
+
+  bool get isEmployeeVoucher =>
+      targetAudience.toUpperCase() == 'EMPLOYEE' || code.toUpperCase() == 'KARYAWAN';
 
   factory Voucher.fromJson(Map<String, dynamic> json) {
     return Voucher(
@@ -29,6 +34,7 @@ class Voucher {
       maxDiscount: json['maxDiscount'] != null ? (json['maxDiscount'] as num).toDouble() : null,
       validUntil: json['validUntil'] != null ? DateTime.parse(json['validUntil']) : null,
       isActive: json['isActive'] ?? true,
+      targetAudience: (json['targetAudience'] ?? 'PUBLIC').toString(),
     );
   }
 
@@ -42,6 +48,7 @@ class Voucher {
       'maxDiscount': maxDiscount,
       'validUntil': validUntil?.toIso8601String(),
       'isActive': isActive,
+      'targetAudience': targetAudience,
     };
   }
 }

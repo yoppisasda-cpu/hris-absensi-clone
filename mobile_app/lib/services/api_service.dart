@@ -85,6 +85,18 @@ class ApiService {
     }
   }
 
+  // Fetch Short-lived Launch Token (15 menit) untuk Diskon Karyawan otomatis di Aivola GO
+  Future<Map<String, dynamic>> getAivolaGoLaunchToken() async {
+    final response = await _dio.get(
+      '/employee/aivola-go-token',
+      options: Options(
+        sendTimeout: const Duration(seconds: 4),
+        receiveTimeout: const Duration(seconds: 4),
+      ),
+    );
+    return Map<String, dynamic>.from(response.data);
+  }
+
   // Scan Employee Dynamic QR Token
   Future<Map<String, dynamic>> scanEmployeeQr(String token) async {
     try {

@@ -1,11 +1,11 @@
 {
-    "name": "Aivola GO",
+    "name": "Aivola GO — Pesan Makanan & Minuman",
     "short_name": "Aivola GO",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#ffffff",
-    "theme_color": "#ffffff",
-    "description": "Aplikasi Pemesanan Aivola GO",
+    "background_color": "#F8FAFC",
+    "theme_color": "#2563EB",
+    "description": "Pesan makanan & minuman lebih cepat dengan Aivola GO",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

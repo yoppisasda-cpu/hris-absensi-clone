@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/product.dart';
 import '../models/voucher.dart';
+import '../services/api_service.dart';
 
 class CartItem {
   final String cartKey;
@@ -31,7 +32,73 @@ class CartProvider with ChangeNotifier {
 
   Future<void> _loadPoints() async {
     final prefs = await SharedPreferences.getInstance();
-    _availablePoints = prefs.getInt('userPoints') ?? 0;
+    final empSession = await ApiService.getValidEmployeeSession();
+    final authToken = prefs.getString('token');
+    if (empSession != null) {
+      _availablePoints = prefs.getInt('emp_points') ?? prefs.getInt('userPoints') ?? 0;
+    } else if (authToken != null && authToken.isNotEmpty) {
+      _availablePoints = prefs.getInt('userPoints') ?? 0;
+    } else {
+      _availablePoints = 0;
+    }
+    notifyListeners();
+  }
+
+  Future<void> refreshPoints({int? merchantId}) async {
+    final prefs = await SharedPreferences.getInstance();
+    final empSession = await ApiService.getValidEmployeeSession(forMerchantId: merchantId);
+    if (empSession != null) {
+      final livePts = await ApiService.fetchEmployeePoints(merchantId: merchantId);
+      if (livePts != null) {
+        _availablePoints = livePts;
+      } else {
+        _availablePoints = prefs.getInt('emp_points') ?? prefs.getInt('userPoints') ?? 0;
+      }
+      if (_availablePoints <= 0) _isUsingPoints = false;
+      notifyListeners();
+      return;
+    }
+
+    final authToken = prefs.getString('token');
+    if (authToken != null && authToken.isNotEmpty) {
+      try {
+        final res = await ApiService.get('/customers/me');
+        if (res.statusCode == 200 && res.data != null) {
+          final livePts = (res.data['points'] as num?)?.toInt() ?? 0;
+          _availablePoints = livePts < 0 ? 0 : livePts;
+          await prefs.setInt('userPoints', _availablePoints);
+          if (_availablePoints <= 0) _isUsingPoints = false;
+          notifyListeners();
+          return;
+        }
+      } catch (_) {}
+      _availablePoints = prefs.getInt('userPoints') ?? 0;
+      if (_availablePoints <= 0) _isUsingPoints = false;
+      notifyListeners();
+      return;
+    }
+
+    _availablePoints = 0;
+    _isUsingPoints = false;
+    notifyListeners();
+  }
+
+  Future<void> applyRemainingPoints(int? remainingPoints, {int usedFallback = 0, int? merchantId}) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (remainingPoints != null) {
+      _availablePoints = remainingPoints < 0 ? 0 : remainingPoints;
+    } else if (usedFallback > 0) {
+      _availablePoints = (_availablePoints - usedFallback) < 0 ? 0 : (_availablePoints - usedFallback);
+    }
+    final empSession = await ApiService.getValidEmployeeSession(forMerchantId: merchantId);
+    if (empSession != null) {
+      await prefs.setInt('emp_points', _availablePoints);
+    }
+    final authToken = prefs.getString('token');
+    if (empSession != null || (authToken != null && authToken.isNotEmpty)) {
+      await prefs.setInt('userPoints', _availablePoints);
+    }
+    if (_availablePoints <= 0) _isUsingPoints = false;
     notifyListeners();
   }
 
@@ -80,14 +147,21 @@ class CartProvider with ChangeNotifier {
     return discount;
   }
 
-  double get pointsDiscount {
-    if (!_isUsingPoints) return 0.0;
-    return _availablePoints.toDouble(); // 1 point = Rp 1
+  int get effectivePointsToUse {
+    if (!_isUsingPoints || _availablePoints <= 0) return 0;
+    final remainingInt = (subtotal - discountAmount).round();
+    if (remainingInt <= 0) return 0;
+    return _availablePoints > remainingInt ? remainingInt : _availablePoints;
   }
 
+  double get pointsDiscount => effectivePointsToUse.toDouble();
+
+  bool get isFullyPaidByPoints => _isUsingPoints && effectivePointsToUse > 0 && totalAmount <= 0;
+
   double get totalAmount {
-    double total = subtotal - discountAmount - pointsDiscount;
-    return total < 0 ? 0 : total;
+    final remainingInt = (subtotal - discountAmount).round();
+    final total = remainingInt - effectivePointsToUse;
+    return total < 0 ? 0.0 : total.toDouble();
   }
 
   void addItem(Product product, {int quantity = 1, String notes = ''}) {
@@ -167,6 +241,7 @@ class CartProvider with ChangeNotifier {
   void clearCart() {
     _items.clear();
     _selectedVoucher = null;
+    _isUsingPoints = false;
     notifyListeners();
   }
 }
