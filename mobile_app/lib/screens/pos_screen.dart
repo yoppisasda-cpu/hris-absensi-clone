@@ -78,6 +78,11 @@ class _POSScreenState extends State<POSScreen> {
     _fetchData();
     _printerService.init();
     _loadWaiterMode();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        Provider.of<SocketService>(context, listen: false).ensureStarted();
+      }
+    });
 
     // Auto-sync antrean transaksi offline setiap 20 detik jika koneksi internet kembali normal
     _autoSyncTimer = Timer.periodic(Duration(seconds: 20), (timer) {
@@ -2710,6 +2715,17 @@ class _POSScreenState extends State<POSScreen> {
         if (index != -1) {
           socketService.newOrders[index]['status'] = newStatus;
           socketService.notifyListeners(); // Trigger UI update
+          // Auto-cetak tiket Dapur & Bar saat kasir klik TERIMA (sesuai setting printer)
+          if (newStatus == 'PROCESSING') {
+            _printMobileOrderTickets(
+              Map<String, dynamic>.from(socketService.newOrders[index]),
+              printKasir: false,
+              printKitchen: true,
+              printBar: true,
+              respectAutoPrintSettings: true,
+              silentIfNoPrinter: true,
+            );
+          }
         }
       }
 
@@ -2773,12 +2789,18 @@ class _POSScreenState extends State<POSScreen> {
       socketService.removeOrder(orderId);
 
       if (shouldPrint) {
-        final printPayload = Map<String, dynamic>.from(order);
-        printPayload['paymentMethod'] = normMethod;
-        printPayload['paidAmount'] = paidAmount;
-        printPayload['changeAmount'] = changeAmount;
-        printPayload['cashierName'] = order['salespersonName'] ?? 'Kasir POS';
-        _printerService.printReceipt(printPayload);
+        final String prevStatus = (order['status'] ?? '').toString().toUpperCase();
+        final bool alreadySentToKitchen = prevStatus == 'PROCESSING' || prevStatus == 'READY';
+        _printMobileOrderTickets(
+          order,
+          printKasir: true,
+          printKitchen: !alreadySentToKitchen,
+          printBar: !alreadySentToKitchen,
+          respectAutoPrintSettings: true,
+          paymentMethodOverride: normMethod,
+          paidAmountOverride: paidAmount,
+          changeAmountOverride: changeAmount,
+        );
       }
 
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2793,6 +2815,151 @@ class _POSScreenState extends State<POSScreen> {
         SnackBar(content: Text('Gagal menyelesaikan pembayaran: $e'), backgroundColor: Colors.red),
       );
     }
+  }
+
+  String _formatMobileOrderPaymentLabel(Map<String, dynamic> order) {
+    final pm = (order['paymentMethod'] ?? '').toString().trim();
+    final pmUpper = pm.toUpperCase();
+    final rawNotes = (order['notes'] ?? '').toString();
+    if (pmUpper == 'POIN') return 'POIN';
+    if (rawNotes.contains('[MIDTRANS]') ||
+        rawNotes.contains('[XENDIT]') ||
+        (order['platformFee'] is num && (order['platformFee'] as num) > 0) ||
+        pmUpper.contains('ONLINE')) {
+      return 'ONLINE (AIVOLA)';
+    }
+    return pm.isNotEmpty ? pm : 'Bayar di Kasir';
+  }
+
+  Map<String, dynamic> _buildMobileOrderPrintPayload(
+    Map<String, dynamic> order, {
+    String? paymentMethodOverride,
+    double? paidAmountOverride,
+    double? changeAmountOverride,
+  }) {
+    final payload = Map<String, dynamic>.from(order);
+    final totalAmt = (order['totalAmount'] is num)
+        ? (order['totalAmount'] as num).toDouble()
+        : double.tryParse(order['totalAmount']?.toString() ?? '0') ?? 0.0;
+    payload['notes'] = PrinterService.sanitizeOrderNotes(order['notes']);
+    payload['paymentMethod'] = paymentMethodOverride ?? _formatMobileOrderPaymentLabel(order);
+    payload['paidAmount'] = paidAmountOverride ?? totalAmt;
+    payload['cashReceived'] = paidAmountOverride ?? totalAmt;
+    payload['changeAmount'] = changeAmountOverride ?? 0.0;
+    payload['cashierName'] = order['salespersonName'] ?? 'Pesanan Online';
+    return payload;
+  }
+
+  Future<void> _printMobileOrderTickets(
+    Map<String, dynamic> order, {
+    bool printKasir = true,
+    bool printKitchen = true,
+    bool printBar = true,
+    bool respectAutoPrintSettings = false,
+    bool silentIfNoPrinter = false,
+    String? paymentMethodOverride,
+    double? paidAmountOverride,
+    double? changeAmountOverride,
+  }) async {
+    try {
+      final settings = await _printerService.getAutoPrintSettings();
+      final doKasir = printKasir && (!respectAutoPrintSettings || (settings['receipt'] ?? true));
+      final doKitchen = printKitchen && (!respectAutoPrintSettings || (settings['kitchen'] ?? false));
+      final doBar = printBar && (!respectAutoPrintSettings || (settings['bar'] ?? false));
+
+      final payload = _buildMobileOrderPrintPayload(
+        order,
+        paymentMethodOverride: paymentMethodOverride,
+        paidAmountOverride: paidAmountOverride,
+        changeAmountOverride: changeAmountOverride,
+      );
+
+      final List<String> printed = [];
+      if (doKasir) {
+        final ok = await _printerService.printReceipt(payload);
+        if (ok) printed.add('Kasir');
+      }
+      if (doKitchen) {
+        final ok = await _printerService.printKitchenReceipt(payload);
+        if (ok) printed.add('Dapur');
+      }
+      if (doBar) {
+        final ok = await _printerService.printBarReceipt(payload);
+        if (ok) printed.add('Bar');
+      }
+
+      if (!mounted) return;
+      if (printed.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Struk ${printed.join(' + ')} berhasil dicetak!'),
+            backgroundColor: Colors.green[700],
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      } else if (!silentIfNoPrinter) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Printer belum terhubung. Cek pengaturan printer di POS.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+    } catch (e) {
+      if (!silentIfNoPrinter && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal mencetak struk: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  void _showMobilePrintOptionsSheet(Map<String, dynamic> order) {
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (sheetCtx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Cetak Struk • ${order['invoiceNumber'] ?? ''}',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.blueGrey[900]),
+              ),
+              const SizedBox(height: 12),
+              ListTile(
+                leading: Icon(Icons.print_rounded, color: Colors.blue[800]),
+                title: const Text('Cetak Semua (Kasir + Dapur + Bar)', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: const Text('Cetak struk pelanggan sekaligus tiket produksi'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _printMobileOrderTickets(order, printKasir: true, printKitchen: true, printBar: true);
+                },
+              ),
+              ListTile(
+                leading: Icon(Icons.receipt_long_rounded, color: Colors.teal[700]),
+                title: const Text('Struk Kasir Saja', style: TextStyle(fontWeight: FontWeight.w600)),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _printMobileOrderTickets(order, printKasir: true, printKitchen: false, printBar: false);
+                },
+              ),
+              ListTile(
+                leading: Icon(Icons.restaurant_rounded, color: Colors.orange[800]),
+                title: const Text('Tiket Dapur & Bar Saja', style: TextStyle(fontWeight: FontWeight.w600)),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _printMobileOrderTickets(order, printKasir: false, printKitchen: true, printBar: true);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   void _showMobileOrderPaymentModal(Map<String, dynamic> order) {
@@ -3081,7 +3248,7 @@ class _POSScreenState extends State<POSScreen> {
                                 children: [
                                   Icon(Icons.payment, size: 16, color: Colors.grey[600]),
                                   SizedBox(width: 8),
-                                  Text('Pembayaran: ${order['paymentMethod'] ?? 'Bayar di Kasir'}', 
+                                  Text('Pembayaran: ${_formatMobileOrderPaymentLabel(Map<String, dynamic>.from(order))}',
                                     style: TextStyle(color: Colors.grey[700], fontWeight: FontWeight.w500)),
                                 ],
                               ),
@@ -3149,14 +3316,14 @@ class _POSScreenState extends State<POSScreen> {
                                     style: TextStyle(color: Colors.grey[700], fontWeight: FontWeight.w500)),
                                 ],
                               ),
-                              if (order['notes'] != null && order['notes'].toString().isNotEmpty) ...[
+                              if (PrinterService.sanitizeOrderNotes(order['notes']).isNotEmpty) ...[
                                 SizedBox(height: 8),
                                 Row(
                                   children: [
                                     Icon(Icons.notes, size: 16, color: Colors.blue),
                                     SizedBox(width: 8),
                                     Expanded(
-                                      child: Text('Catatan: ${order['notes']}', 
+                                      child: Text('Catatan: ${PrinterService.sanitizeOrderNotes(order['notes'])}',
                                         style: TextStyle(color: Colors.blue[800], fontWeight: FontWeight.bold)),
                                     ),
                                   ],
@@ -3167,11 +3334,7 @@ class _POSScreenState extends State<POSScreen> {
                                 children: [
                                   Expanded(
                                     child: OutlinedButton.icon(
-                                      onPressed: () {
-                                        final printPayload = Map<String, dynamic>.from(order);
-                                        printPayload['cashierName'] = order['salespersonName'] ?? 'Kasir POS';
-                                        _printerService.printReceipt(printPayload);
-                                      },
+                                      onPressed: () => _showMobilePrintOptionsSheet(Map<String, dynamic>.from(order)),
                                       icon: Icon(Icons.print, size: 16),
                                       label: Text('STRUK', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
                                       style: OutlinedButton.styleFrom(

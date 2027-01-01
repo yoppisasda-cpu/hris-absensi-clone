@@ -388,6 +388,19 @@ class PrinterService {
     await prefs.setBool(_prefAutoPrintBar, bar);
   }
 
+  /// Bersihkan URL Midtrans/Xendit & metadata internal agar struk thermal tetap rapi dan hemat kertas
+  static String sanitizeOrderNotes(dynamic rawNotes) {
+    if (rawNotes == null) return '';
+    String cleaned = rawNotes.toString();
+    cleaned = cleaned.replaceAll(RegExp(r'\[(?:MIDTRANS|XENDIT)\]\s*https?:\/\/\S+', caseSensitive: false), '');
+    cleaned = cleaned.replaceAll(RegExp(r'\[Metode:\s*[^\]]+\]', caseSensitive: false), '');
+    cleaned = cleaned.replaceAll(RegExp(r'\[Ref:\s*[^\]]+\]', caseSensitive: false), '');
+    cleaned = cleaned.replaceAll(RegExp(r'Pre-Order from Aivola GO', caseSensitive: false), '');
+    cleaned = cleaned.replaceAll(RegExp(r'Order from Aivola GO', caseSensitive: false), '');
+    cleaned = cleaned.replaceAll(RegExp(r'\r?\n\s*\r?\n'), '\n').trim();
+    return cleaned;
+  }
+
   Future<bool> printReceipt(Map<String, dynamic> saleData) async {
     final prefs = await SharedPreferences.getInstance();
     final savedAddress = prefs.getString(_prefReceiptPrinterAddress);
@@ -639,9 +652,10 @@ class PrinterService {
     bytes += generator.text('TIPE: $kitchenTypeStr', styles: const PosStyles(bold: true, height: PosTextSize.size2, width: PosTextSize.size2));
     bytes += generator.feed(1);
     
-    if (saleData['notes'] != null && saleData['notes'].toString().trim().isNotEmpty) {
+    final String cleanTicketNotes = sanitizeOrderNotes(saleData['notes']);
+    if (cleanTicketNotes.isNotEmpty) {
       bytes += generator.feed(1);
-      bytes += generator.text('Catatan: ${saleData['notes']}', styles: PosStyles(bold: true, height: PosTextSize.size2, width: PosTextSize.size2));
+      bytes += generator.text('Catatan: $cleanTicketNotes', styles: PosStyles(bold: true, height: PosTextSize.size2, width: PosTextSize.size2));
     }
     bytes += generator.hr();
 
@@ -711,9 +725,10 @@ class PrinterService {
     bytes += generator.text('TIPE: $barTypeStr', styles: const PosStyles(bold: true, height: PosTextSize.size2, width: PosTextSize.size2));
     bytes += generator.feed(1);
 
-    if (saleData['notes'] != null && saleData['notes'].toString().trim().isNotEmpty) {
+    final String cleanTicketNotes = sanitizeOrderNotes(saleData['notes']);
+    if (cleanTicketNotes.isNotEmpty) {
       bytes += generator.feed(1);
-      bytes += generator.text('Catatan: ${saleData['notes']}', styles: PosStyles(bold: true, height: PosTextSize.size2, width: PosTextSize.size2));
+      bytes += generator.text('Catatan: $cleanTicketNotes', styles: PosStyles(bold: true, height: PosTextSize.size2, width: PosTextSize.size2));
     }
     bytes += generator.hr();
 

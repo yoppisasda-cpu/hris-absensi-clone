@@ -489,7 +489,7 @@ export default function POSPage() {
     const getAlertAudioElement = () => {
         if (typeof window === 'undefined') return null;
         if (!alertAudioRef.current) {
-            const audio = new Audio('/sounds/notification.wav');
+            const audio = new Audio('/sounds/notification.wav?v=2');
             audio.preload = 'auto';
             audio.volume = 1.0;
             alertAudioRef.current = audio;
@@ -583,24 +583,28 @@ export default function POSPage() {
         if (!ctx) return false;
         const triggerRing = () => {
             const now = ctx.currentTime;
-            const notes = [
-                { freq: 659.25, start: 0.0, dur: 0.22 },   // E5
-                { freq: 880.0, start: 0.16, dur: 0.30 },   // A5
-                { freq: 659.25, start: 0.52, dur: 0.22 },  // E5
-                { freq: 1046.5, start: 0.68, dur: 0.42 },  // C6
-            ];
-            notes.forEach(({ freq, start, dur }) => {
-                const osc = ctx.createOscillator();
-                const gain = ctx.createGain();
-                osc.type = 'triangle';
-                osc.frequency.setValueAtTime(freq, now + start);
-                gain.gain.setValueAtTime(0.001, now + start);
-                gain.gain.linearRampToValueAtTime(0.45, now + start + 0.02);
-                gain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
-                osc.connect(gain);
-                gain.connect(ctx.destination);
-                osc.start(now + start);
-                osc.stop(now + start + dur + 0.02);
+            // 3x bel merchant nyaring (~4 detik) agar menembus suara ramai outlet
+            const bursts = [0.0, 1.35, 2.7];
+            bursts.forEach((b) => {
+                const notes = [
+                    { freq: 1046.50, start: b + 0.00, dur: 0.30 },
+                    { freq: 1318.51, start: b + 0.14, dur: 0.30 },
+                    { freq: 1567.98, start: b + 0.28, dur: 0.36 },
+                    { freq: 2093.00, start: b + 0.44, dur: 0.55 },
+                ];
+                notes.forEach(({ freq, start, dur }) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(freq, now + start);
+                    gain.gain.setValueAtTime(0.001, now + start);
+                    gain.gain.linearRampToValueAtTime(0.55, now + start + 0.015);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(now + start);
+                    osc.stop(now + start + dur + 0.02);
+                });
             });
         };
         if (ctx.state === 'running') {
@@ -1361,24 +1365,39 @@ export default function POSPage() {
         }
     };
 
-    const handleUpdateMobileOrderStatus = async (orderId: number, newStatus: string) => {
-        setUpdatingOrderId(orderId);
-        try {
-            const payload: any = { status: newStatus };
-            if (newStatus === 'PAID' || newStatus === 'PROCESSING') {
-                if (selectedAccount) payload.accountId = selectedAccount;
-            }
-            await api.patch(`/sales/${orderId}/status`, payload);
-            toast.success(`Status pesanan berhasil diubah ke ${newStatus}`);
-            await fetchActiveMobileOrders(true);
-        } catch (e: any) {
-            toast.error("Gagal mengubah status: " + (e.response?.data?.error || e.message));
-        } finally {
-            setUpdatingOrderId(null);
-        }
+    const sanitizeOnlineOrderNotes = (rawNotes: any): string => {
+        if (!rawNotes) return '';
+        let cleaned = String(rawNotes)
+            .replace(/\[(?:MIDTRANS|XENDIT)\]\s*https?:\/\/\S+/gi, '')
+            .replace(/\[Metode:\s*[^\]]+\]/gi, '')
+            .replace(/\[Ref:\s*[^\]]+\]/gi, '')
+            .replace(/Pre-Order from Aivola GO/gi, '')
+            .replace(/Order from Aivola GO/gi, '')
+            .replace(/\r?\n\s*\r?\n/g, '\n')
+            .trim();
+        return cleaned;
     };
 
-    const handlePrintMobileOrder = (order: any, overrides?: { paymentMethod?: string; paidAmount?: number; changeAmount?: number }) => {
+    const formatOnlinePaymentLabel = (order: any): string => {
+        const pm = String(order?.paymentMethod || '').trim();
+        const pmUpper = pm.toUpperCase();
+        const rawNotes = String(order?.notes || '');
+        if (pmUpper === 'POIN') return 'POIN';
+        if (
+            rawNotes.includes('[MIDTRANS]') ||
+            rawNotes.includes('[XENDIT]') ||
+            Number(order?.platformFee || 0) > 0 ||
+            pmUpper.includes('ONLINE')
+        ) {
+            return 'ONLINE (AIVOLA)';
+        }
+        return pm || 'Bayar di Kasir';
+    };
+
+    const buildMobileOrderPrintData = (
+        order: any,
+        overrides?: { paymentMethod?: string; paidAmount?: number; changeAmount?: number }
+    ) => {
         const formattedCart: CartItem[] = (order.items || []).map((it: any, idx: number) => ({
             id: it.productId || it.id || idx,
             cartId: `mobile_${order.id}_${idx}`,
@@ -1391,15 +1410,101 @@ export default function POSPage() {
             fnbType: it.fnbType || it.product?.fnbType,
             category: it.category || it.product?.category
         }));
-        setLastCart(formattedCart);
-        setLastSale({
+        const itemsSubtotal = formattedCart.reduce((acc, it) => acc + (Number(it.price) * Number(it.qty)), 0);
+        const cleanedNotes = sanitizeOnlineOrderNotes(order.notes);
+        const resolvedPayment = overrides?.paymentMethod || formatOnlinePaymentLabel(order);
+        const saleForPrint = {
             ...order,
             items: formattedCart,
+            subtotal: itemsSubtotal,
+            notes: cleanedNotes || null,
             cashierName: order.salespersonName || 'Pesanan Online',
-            paymentMethod: overrides?.paymentMethod || order.paymentMethod || 'Bayar di Kasir',
-            paidAmount: overrides?.paidAmount !== undefined ? overrides.paidAmount : order.totalAmount,
+            paymentMethod: resolvedPayment,
+            voucherCode: order.voucherCode || null,
+            voucherDiscountAmount: Number(order.voucherDiscountAmount || 0),
+            memberDiscountAmount: Number(order.memberDiscountAmount || 0),
+            pointsUsed: Number(order.pointsUsed || 0),
+            paidAmount: overrides?.paidAmount !== undefined ? overrides.paidAmount : Number(order.totalAmount || 0),
             changeAmount: overrides?.changeAmount !== undefined ? overrides.changeAmount : 0
-        });
+        };
+        return { formattedCart, saleForPrint };
+    };
+
+    // Auto-cetak tiket Dapur & Bar via LAN Print Agent saat kasir klik "Terima Pesanan"
+    const printMobileKitchenBarToAgent = async (order: any) => {
+        if (!agentDapurEnabled && !agentBarEnabled) return;
+        try {
+            const agentReady = await ensureAgentReachable();
+            if (!agentReady) return;
+            const { formattedCart, saleForPrint } = buildMobileOrderPrintData(order);
+            if (formattedCart.length === 0) return;
+
+            const finalDisplayName = receiptStoreName.trim() || companyName || "AIVOLA POS";
+            const baseStore = {
+                name: finalDisplayName,
+                address: receiptStoreAddress.trim(),
+                phone: receiptStorePhone.trim(),
+                footer: receiptStoreFooter.trim()
+            };
+            const kitchenBarConfig = {
+                kasir: { ip: agentKasirIp.trim(), port: 9100, enabled: false, copies: 1 },
+                dapur: { ip: agentDapurIp.trim(), port: 9100, enabled: agentDapurEnabled, copies: agentDapurCopies },
+                bar: { ip: agentBarIp.trim(), port: 9100, enabled: agentBarEnabled, copies: agentBarCopies }
+            };
+            const forceFoodForAgent = (!agentBarEnabled || !agentBarIp.trim()) && agentDapurEnabled;
+            const cartForAgent = formattedCart.map(it => toAgentCartItem(it, forceFoodForAgent));
+
+            const res = await fetchWithTimeout(`${agentBaseUrlRef.current}/print`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    sale: saleForPrint,
+                    cart: cartForAgent,
+                    companyName: finalDisplayName,
+                    store: baseStore,
+                    config: kitchenBarConfig
+                })
+            }, 25000);
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data?.success) {
+                const printed: string[] = [];
+                if (data.results?.dapur?.success) printed.push('Dapur');
+                if (data.results?.bar?.success) printed.push('Bar');
+                if (printed.length > 0) {
+                    toast.success(`Tiket ${printed.join(' & ')} otomatis dicetak!`, { icon: '🖨️', duration: 3500 });
+                }
+            }
+        } catch (err) {
+            console.warn('[POS] Auto-print Dapur/Bar pesanan online dilewati:', err);
+        }
+    };
+
+    const handleUpdateMobileOrderStatus = async (orderId: number, newStatus: string) => {
+        setUpdatingOrderId(orderId);
+        try {
+            const targetOrder = activeMobileOrders.find((o) => o.id === orderId);
+            const payload: any = { status: newStatus };
+            if (newStatus === 'PAID' || newStatus === 'PROCESSING') {
+                if (selectedAccount) payload.accountId = selectedAccount;
+            }
+            await api.patch(`/sales/${orderId}/status`, payload);
+            toast.success(`Status pesanan berhasil diubah ke ${newStatus}`);
+            if (newStatus === 'PROCESSING' && targetOrder) {
+                // Non-blocking: langsung kirim tiket Dapur & Bar jika LAN Print Agent aktif
+                printMobileKitchenBarToAgent(targetOrder);
+            }
+            await fetchActiveMobileOrders(true);
+        } catch (e: any) {
+            toast.error("Gagal mengubah status: " + (e.response?.data?.error || e.message));
+        } finally {
+            setUpdatingOrderId(null);
+        }
+    };
+
+    const handlePrintMobileOrder = (order: any, overrides?: { paymentMethod?: string; paidAmount?: number; changeAmount?: number }) => {
+        const { formattedCart, saleForPrint } = buildMobileOrderPrintData(order, overrides);
+        setLastCart(formattedCart);
+        setLastSale(saleForPrint);
         setShowReceipt(true);
     };
 
@@ -4692,13 +4797,13 @@ export default function POSPage() {
                                                 <div className="flex items-center gap-2 text-slate-300">
                                                     <span className="text-slate-500 font-semibold">Pembayaran:</span>
                                                     <span className="font-bold text-sky-300 bg-sky-500/10 px-2 py-0.5 rounded-lg border border-sky-500/20">
-                                                        {order.paymentMethod || 'Bayar di Kasir'}
+                                                        {formatOnlinePaymentLabel(order)}
                                                     </span>
                                                 </div>
-                                                {order.notes && (
+                                                {sanitizeOnlineOrderNotes(order.notes) && (
                                                     <div className="col-span-full flex items-start gap-2 pt-1 text-amber-300 text-[11px] font-medium border-t border-white/5 mt-1">
                                                         <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-400" />
-                                                        <span>Catatan: {order.notes}</span>
+                                                        <span>Catatan: {sanitizeOnlineOrderNotes(order.notes)}</span>
                                                     </div>
                                                 )}
                                             </div>
