@@ -20,15 +20,26 @@ class SocketService extends ChangeNotifier {
     fetchActiveOrders();
   }
 
-  void _playNotificationSound() async {
-    print('[Socket] Attempting to play notification sound (HERO)...');
+  Future<void> _playNotificationSound() async {
+    print('[Socket] Attempting to play notification sound (WAV)...');
     try {
-      // 1. Play local asset sound (Hero.aiff) - much louder
-      await _audioPlayer.play(AssetSource('sounds/notification.aiff'), volume: 1.0);
-      
+      await HapticFeedback.heavyImpact();
+    } catch (_) {}
+    try {
+      // Stop playback sebelumnya agar pesanan beruntun tetap selalu berbunyi
+      await _audioPlayer.stop();
+      // Gunakan WAV PCM 16-bit agar pasti berbunyi keras di Android maupun iOS
+      await _audioPlayer.play(
+        AssetSource('sounds/notification.wav'),
+        volume: 1.0,
+        mode: PlayerMode.mediaPlayer,
+      );
       print('[Socket] Sound playback commands sent');
     } catch (e) {
-      print('[Socket] Error playing sound: $e');
+      print('[Socket] Error playing WAV sound: $e — falling back to system alert');
+      try {
+        await SystemSound.play(SystemSoundType.alert);
+      } catch (_) {}
     }
   }
 
@@ -110,7 +121,25 @@ class SocketService extends ChangeNotifier {
         }
       }
       
-      // Visual feedback via SnackBar
+      // Force totalAmount to be a double and handle null
+      var rawAmount = safeData['totalAmount'];
+      if (rawAmount == null) {
+        safeData['totalAmount'] = 0.0;
+      } else {
+        safeData['totalAmount'] = double.tryParse(rawAmount.toString()) ?? 0.0;
+      }
+
+      final incomingId = safeData['id'] ?? safeData['saleId'];
+      final existingIdx = incomingId != null
+          ? newOrders.indexWhere((o) => (o['id'] ?? o['saleId']).toString() == incomingId.toString())
+          : -1;
+      if (existingIdx >= 0) {
+        newOrders[existingIdx] = safeData;
+        notifyListeners();
+        return;
+      }
+
+      // Visual feedback via SnackBar (hanya sekali per order ID agar tidak dobel dari room + socketId)
       scaffoldMessengerKey.currentState?.showSnackBar(
         SnackBar(
           content: Row(
@@ -125,14 +154,6 @@ class SocketService extends ChangeNotifier {
           behavior: SnackBarBehavior.floating,
         ),
       );
-
-      // Force totalAmount to be a double and handle null
-      var rawAmount = safeData['totalAmount'];
-      if (rawAmount == null) {
-        safeData['totalAmount'] = 0.0;
-      } else {
-        safeData['totalAmount'] = double.tryParse(rawAmount.toString()) ?? 0.0;
-      }
 
       newOrders.insert(0, safeData);
       _playNotificationSound();

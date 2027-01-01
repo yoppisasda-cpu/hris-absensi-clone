@@ -40,7 +40,8 @@ import {
     MapPin,
     Phone,
     FileText,
-    LogOut
+    LogOut,
+    Volume2
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 
@@ -297,6 +298,7 @@ export default function POSPage() {
     const [updatingOrderId, setUpdatingOrderId] = useState<number | null>(null);
     const isFirstMobileFetch = useRef(true);
     const prevMobileCountRef = useRef(0);
+    const seenMobileOrderIdsRef = useRef<Set<number>>(new Set());
     const lastPendingSigRef = useRef<string>('');
     const lastMobileSigRef = useRef<string>('');
     const lastAgentConfigSigRef = useRef<string>('');
@@ -479,7 +481,24 @@ export default function POSPage() {
     };
 
     useEffect(() => {
+        // Buka kunci AudioContext browser otomatis pada klik/sentuhan pertama kasir
+        const unlockAudio = () => {
+            try {
+                const ctx = getSharedAudioContext();
+                if (ctx && ctx.state === 'suspended') {
+                    ctx.resume().catch(() => {});
+                }
+            } catch (_) {}
+        };
+        if (typeof window !== 'undefined') {
+            window.addEventListener('pointerdown', unlockAudio, { once: true, passive: true });
+            window.addEventListener('keydown', unlockAudio, { once: true, passive: true });
+        }
         return () => {
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('pointerdown', unlockAudio);
+                window.removeEventListener('keydown', unlockAudio);
+            }
             if (sharedAudioCtxRef.current && sharedAudioCtxRef.current.state !== 'closed') {
                 sharedAudioCtxRef.current.close().catch(() => {});
             }
@@ -491,17 +510,34 @@ export default function POSPage() {
         try {
             const ctx = getSharedAudioContext();
             if (!ctx) return;
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            osc.type = 'sine';
-            osc.frequency.setValueAtTime(587.33, ctx.currentTime);
-            osc.frequency.setValueAtTime(880, ctx.currentTime + 0.1);
-            gain.gain.setValueAtTime(0.15, ctx.currentTime);
-            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.4);
-            osc.connect(gain);
-            gain.connect(ctx.destination);
-            osc.start();
-            osc.stop(ctx.currentTime + 0.4);
+            const triggerRing = () => {
+                const now = ctx.currentTime;
+                // 2x bel kafe ding-dong yang nyaring & jelas di suasana outlet ramai
+                const notes = [
+                    { freq: 659.25, start: 0.0, dur: 0.22 },   // E5
+                    { freq: 880.0, start: 0.16, dur: 0.30 },   // A5
+                    { freq: 659.25, start: 0.52, dur: 0.22 },  // E5
+                    { freq: 1046.5, start: 0.68, dur: 0.42 },  // C6
+                ];
+                notes.forEach(({ freq, start, dur }) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(freq, now + start);
+                    gain.gain.setValueAtTime(0.001, now + start);
+                    gain.gain.linearRampToValueAtTime(0.42, now + start + 0.02);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(now + start);
+                    osc.stop(now + start + dur + 0.02);
+                });
+            };
+            if (ctx.state === 'suspended') {
+                ctx.resume().then(triggerRing).catch(() => {});
+            } else {
+                triggerRing();
+            }
         } catch (e) {}
     };
 
@@ -1172,13 +1208,19 @@ export default function POSPage() {
             const res = await api.get(endpoint);
             const data = Array.isArray(res.data) ? res.data : [];
 
-            if (isSilent && !isFirstMobileFetch.current && data.length > prevMobileCountRef.current) {
-                const diff = data.length - prevMobileCountRef.current;
-                playChime();
-                toast.success(`Ada ${diff} pesanan baru dari Mobile Order / Web!`, {
-                    icon: '📱',
-                    duration: 5000
-                });
+            const incomingIds = data.map((o: any) => Number(o?.id)).filter((id: number) => !isNaN(id) && id > 0);
+            if (isFirstMobileFetch.current) {
+                incomingIds.forEach((id: number) => seenMobileOrderIdsRef.current.add(id));
+            } else {
+                const trulyNewIds = incomingIds.filter((id: number) => !seenMobileOrderIdsRef.current.has(id));
+                trulyNewIds.forEach((id: number) => seenMobileOrderIdsRef.current.add(id));
+                if (isSilent && trulyNewIds.length > 0) {
+                    playChime();
+                    toast.success(`Ada ${trulyNewIds.length} pesanan baru dari Mobile Order / Web!`, {
+                        icon: '🔔',
+                        duration: 6000
+                    });
+                }
             }
 
             isFirstMobileFetch.current = false;
@@ -1315,7 +1357,21 @@ export default function POSPage() {
             fetchPendingBills(true);
             fetchActiveMobileOrders(true);
         }, 15000);
-        return () => clearInterval(timer);
+        const onVisible = () => {
+            if (typeof document !== 'undefined' && !document.hidden) {
+                fetchPendingBills(true);
+                fetchActiveMobileOrders(true);
+            }
+        };
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', onVisible);
+        }
+        return () => {
+            clearInterval(timer);
+            if (typeof document !== 'undefined') {
+                document.removeEventListener('visibilitychange', onVisible);
+            }
+        };
     }, []);
 
     const handleHoldBill = async (overridePrintKitchenBar?: boolean, overridePrintKasirSlip?: boolean) => {
@@ -4381,6 +4437,17 @@ export default function POSPage() {
                                 </div>
                             </div>
                             <div className="flex items-center gap-2">
+                                <button
+                                    onClick={() => {
+                                        playChime();
+                                        toast.success('Suara notifikasi POS aktif!', { icon: '🔊', duration: 2500 });
+                                    }}
+                                    title="Tes Suara Notifikasi"
+                                    className="h-10 px-3 bg-slate-800 hover:bg-slate-700 text-emerald-400 rounded-2xl flex items-center gap-2 transition-colors text-xs font-bold"
+                                >
+                                    <Volume2 className="h-4 w-4" />
+                                    <span className="hidden sm:inline">Tes Suara</span>
+                                </button>
                                 <button 
                                     onClick={() => fetchActiveMobileOrders(false)}
                                     disabled={mobileOrdersLoading}
